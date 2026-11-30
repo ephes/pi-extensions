@@ -75,6 +75,9 @@ reads in total, including invalid definitions. At most one extra byte is read
 to detect aggregate overflow. Both ceilings are inclusive. Overflow or an
 iterator error discards every agent and per-file warning from that generation
 and returns one fixed diagnostic; no partial allowlist can launch a delegate.
+A missing `agents/` directory yields an empty catalog without a warning.
+Other errors opening it, including permission errors and an invalid directory
+type, yield the fixed directory failure diagnostic.
 Discovery attempts to close file and directory descriptors on success and
 refusal. If either close fails during a limit refusal, discovery still reports
 the fixed limit diagnostic. A directory close failure on its own discards the

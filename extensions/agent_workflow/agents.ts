@@ -78,13 +78,17 @@ export function discoverBundledAgents(): AgentDiscoveryResult {
   const agents: AgentConfig[] = [];
   const diagnostics: string[] = [];
 
-  if (!fs.existsSync(AGENTS_DIR)) {
-    return { agents, agentsDir: AGENTS_DIR, diagnostics };
-  }
-
   let definitionBytes = 0;
   try {
-    const directory = fs.opendirSync(AGENTS_DIR);
+    let directory: fs.Dir;
+    try {
+      directory = fs.opendirSync(AGENTS_DIR);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return { agents, agentsDir: AGENTS_DIR, diagnostics };
+      }
+      throw error;
+    }
     let limitExceeded = false;
     try {
       let entries = 0;

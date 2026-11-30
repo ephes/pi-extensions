@@ -27,6 +27,27 @@ test("discoverBundledAgents finds bundled implementer and reviewer definitions",
   assert.match(reviewer?.systemPrompt ?? "", /read-only/);
 });
 
+for (const code of ["ENOENT", "EACCES", "ENOTDIR"]) {
+  test(`directory open ${code} distinguishes missing from unreadable definitions`, (t) => {
+    const { agentsDir } = discoverBundledAgents();
+    const exists = fs.existsSync;
+    t.mock.method(fs, "existsSync", (file: fs.PathLike) => file === agentsDir ? false : exists(file));
+    const open = t.mock.method(fs, "opendirSync", () => {
+      throw Object.assign(new Error("private directory open error"), { code });
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    assert.deepEqual(discoverBundledAgents(), {
+      agents: [],
+      agentsDir,
+      diagnostics: code === "ENOENT" ? [] : ["Bundled agent discovery failed: unable to read definitions directory."],
+    });
+    assert.equal(open.mock.callCount(), 1);
+    assert.deepEqual(open.mock.calls[0].arguments, [agentsDir]);
+  });
+}
+
 function fixtureDiscovery(t: import("node:test").TestContext, definitions: Record<string, string | Error>) {
   const agentsDir = discoverBundledAgents().agentsDir;
   const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-definitions-"));
@@ -333,7 +354,7 @@ test("directory iterator errors discard partial discovery and close its descript
   const read = fs.Dir.prototype.readSync;
   let calls = 0;
   t.mock.method(fs.Dir.prototype, "readSync", function(this: fs.Dir) {
-    if (++calls > 1) throw new Error("private directory failure");
+    if (++calls > 1) throw Object.assign(new Error("private directory failure"), { code: "ENOENT" });
     return read.call(this);
   });
   const discovery = discoverBundledAgents();
