@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import agentWorkflowExtension from "../extensions/agent_workflow/index.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { discoverBundledAgents } from "../extensions/agent_workflow/agents.js";
+import { discoverBundledAgents, readDefinition } from "../extensions/agent_workflow/agents.js";
 
 test("discoverBundledAgents finds bundled implementer and reviewer definitions", () => {
   const discovery = discoverBundledAgents();
@@ -458,3 +458,42 @@ test("definition read must consume its admitted length before accepting EOF", (t
   assert.deepEqual(discovery.agents, []);
   assert.deepEqual(discovery.diagnostics, ["Invalid bundled agent definition: short.md"]);
 });
+
+for (const shortRead of [true, false]) {
+  test(shortRead ? "a definition read rejection survives a close failure" : "a definition close failure rejects a successful read", (t) => {
+    const { agentsDir } = fixtureDiscovery(t, {
+      "bad.md": definition("name: bad\ndescription: synthetic"),
+      "valid.md": definition("name: valid\ndescription: healthy"),
+    });
+    const failingPath = path.join(agentsDir, "bad.md");
+    const open = fs.openSync;
+    let failingFd = -1;
+    t.mock.method(fs, "openSync", (file: string, flags: number) => {
+      const fd = open(file, flags);
+      if (file === failingPath) failingFd = fd;
+      return fd;
+    });
+    const read = fs.readSync;
+    t.mock.method(fs, "readSync", (fd: number, bytes: Buffer, offset: number, length: number, position: null) =>
+      shortRead && fd === failingFd ? 0 : read(fd, bytes, offset, length, position));
+    const close = fs.closeSync;
+    const closeError = new Error("private file close error");
+    t.mock.method(fs, "closeSync", (fd: number) => {
+      close(fd);
+      if (fd === failingFd) {
+        failingFd = -1;
+        throw closeError;
+      }
+    });
+    syncBuiltinESMExports();
+
+    const discovery = discoverBundledAgents();
+    assert.deepEqual(discovery.agents.map((agent) => agent.name), ["valid"]);
+    assert.deepEqual(discovery.diagnostics, ["Invalid bundled agent definition: bad.md"]);
+    assert.throws(
+      () => readDefinition(failingPath, 4 * 1024 * 1024, () => undefined),
+      shortRead ? { message: "Definition changed while reading." } : (error: unknown) => error === closeError,
+    );
+    assert.equal(failingFd, -1);
+  });
+}

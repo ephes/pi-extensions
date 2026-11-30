@@ -32,19 +32,19 @@ function sameGeneration(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
     left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
-function closeDiscoveryHandle(close: () => void, limitExceeded: boolean): void {
+function closeDiscoveryHandle(close: () => void, preserveOperationError: boolean): void {
   try {
     close();
   } catch (error) {
-    // The shared limit must reach the inventory-level refusal.
-    if (!limitExceeded) throw error;
+    if (!preserveOperationError) throw error;
   }
 }
 
-function readDefinition(filePath: string, remainingBytes: number, charge: (bytes: number) => void): string {
+/** @internal */
+export function readDefinition(filePath: string, remainingBytes: number, charge: (bytes: number) => void): string {
   // Follow intentional links, but never block opening a FIFO swapped into place.
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-  let limitExceeded = false;
+  let readFailed = false;
   try {
     const stat = fs.fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.size > MAX_DEFINITION_BYTES) throw new Error("Invalid definition file.");
@@ -67,10 +67,10 @@ function readDefinition(filePath: string, remainingBytes: number, charge: (bytes
     }
     throw new Error("Definition grew while reading.");
   } catch (error) {
-    limitExceeded = error instanceof DiscoveryLimitError;
+    readFailed = true;
     throw error;
   } finally {
-    closeDiscoveryHandle(() => fs.closeSync(fd), limitExceeded);
+    closeDiscoveryHandle(() => fs.closeSync(fd), readFailed);
   }
 }
 
