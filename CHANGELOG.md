@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Deduplicate Kagi related searches after shortening them for display so identical suggestions share one slot.
-- Fit more Kagi results near the text cap by shortening optional snippets and continuing past rows that still cannot fit with a complete URL.
+- Reserve space for Kagi result rows before adding optional snippets, and continue past rows whose title, complete URL and publication line exceed the remaining budget.
 
 - Omit HTML elements marked `hidden` and their descendants from readable `web_content` text.
 - Preserve indentation, spacing and blank lines in HTML preformatted blocks in `web_content`. Block children, table cells and media inside them stay separated, and whitespace-only blocks are dropped.
