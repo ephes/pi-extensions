@@ -120,7 +120,7 @@ Set a Kagi API key for `kagi_search`:
 export KAGI_API_KEY="your-api-key"
 ```
 
-The `limit` parameter accepts 1–20 results (default 10). One shared policy rounds it to the nearest integer and clamps it to that range, and non-finite values fall back to the default. The tool also caps retained rows at this count. It scans results in API order, reserving space for each retained title, complete URL and publication line. It skips rows with oversized URLs and continues past rows whose required fields exceed the remaining budget. Once the retained count is reached or the response is exhausted, it adds optional snippets in result order, shortening or omitting them to fit. Each omitted row or snippet contributes to the truncation flag.
+The `limit` parameter accepts 1–20 results (default 10). One shared policy rounds it to the nearest integer and clamps it to that range, and non-finite values fall back to the default. The tool also caps retained rows at this count. It scans results in API order and considers only the first row for each exact URL spelling. Duplicate rows still count toward `originalResultCount`. The tool reserves space for each retained title, complete URL and publication line. It skips rows with oversized URLs and continues past rows whose required fields exceed the remaining budget. Once the retained count is reached or the response is exhausted, it adds optional snippets in result order, shortening or omitting them to fit. Each omitted row or snippet contributes to the truncation flag.
 
 Queries must contain only Unicode scalar values and fit within 8,192 UTF-8
 bytes, including surrounding whitespace. The tool and shared `searchKagi`

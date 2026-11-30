@@ -83,11 +83,14 @@ export default function kagiSearchExtension(pi: ExtensionAPI) {
         : "";
       const rows: { titleAndUrl: string; publishedLine: string; snippet: string | null | undefined }[] = [];
       const urls: string[] = [];
+      const seenUrls = new Set<string>();
       let remaining = RESULT_TEXT_MAX_CHARS - heading.length - relatedText.length - TRUNCATION_NOTICE.length;
       for (const result of results) {
         if (urls.length === limit) { truncated = true; break; }
         // Preserve complete usable URLs rather than returning broken prefixes.
         if (result.url.length > 2048) { truncated = true; continue; }
+        if (seenUrls.has(result.url)) { truncated = true; continue; }
+        seenUrls.add(result.url);
         const titleAndUrl = `\n\n${urls.length + 1}. ${clip(result.title, 512)}\n   URL: ${result.url}`;
         const published = formatPublishedDate(result.published);
         const publishedLine = published ? `\n   Published: ${published}` : "";
