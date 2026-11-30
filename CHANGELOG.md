@@ -6,6 +6,7 @@
 - Reserve space for Kagi result rows before adding optional snippets, and continue past rows whose title, complete URL and publication line exceed the remaining budget.
 - Count each exact Kagi result URL once toward the retained result limit, keeping the first row in API order and preserving the original result count.
 
+- Keep the `web_content` HTML traversal stack proportional to nesting depth, even for wide sibling lists.
 - Omit HTML elements marked `hidden` and their descendants from readable `web_content` text.
 - Preserve indentation, spacing and blank lines in HTML preformatted blocks in `web_content`. Block children, table cells and media inside them stay separated, and whitespace-only blocks are dropped.
 - Use the HTML head title only as the `web_content` heading. Pages with no readable body text return the existing extraction error.
