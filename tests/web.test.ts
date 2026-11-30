@@ -132,6 +132,36 @@ test("readable HTML keeps block, table and media children of preformatted blocks
   assert.equal(extractReadableText("<pre>before<script>x()</script>after</pre>"), "before\nafter");
 });
 
+test("readable HTML visits wide sibling lists one child at a time", (t) => {
+  const width = 10_000;
+  const isElementNode = defaultTreeAdapter.isElementNode;
+  let visited = 0;
+  let maxLookahead = 0;
+  t.mock.method(defaultTreeAdapter, "isElementNode", (node: Parameters<typeof isElementNode>[0]) => {
+    if (!isElementNode(node)) return false;
+    if (node.tagName === "x-sibling") visited++;
+    if (node.tagName === "x-wide") {
+      node.childNodes = new Proxy(node.childNodes, {
+        get(children, property, receiver) {
+          if (typeof property === "string" && /^\d+$/.test(property)) {
+            maxLookahead = Math.max(maxLookahead, Number(property) + 1 - visited);
+          }
+          return Reflect.get(children, property, receiver);
+        },
+      });
+    }
+    return true;
+  });
+
+  const html = "<p>Before <em>wide</em></p><x-wide>"
+    + "<x-sibling hidden>omit</x-sibling>".repeat(width - 1)
+    + "<x-sibling><pre><div>  code</div>after<img>end</pre></x-sibling>"
+    + "</x-wide><p>Done</p>";
+  assert.equal(extractReadableText(html), "Before wide\n\n  code\nafter end\n\nDone");
+  assert.equal(visited, width);
+  assert.equal(maxLookahead, 1);
+});
+
 test("readable HTML drops whitespace-only preformatted blocks", () => {
   assert.equal(extractReadableText("<p>A</p><pre>   \n  </pre><p>B</p>"), "A\n\nB");
   assert.equal(extractReadableText("<pre> \n</pre>"), "");

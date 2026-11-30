@@ -559,21 +559,31 @@ function extractReadableHtml(html: string): { title?: string; content: string } 
     parts.push(text);
   };
 
-  // Walk iteratively so deeply nested markup does not consume the call stack.
-  const pending: Array<DefaultTreeAdapterTypes.ChildNode | string | typeof endPre | typeof preLineBreak | typeof preSpace> =
-    [...document.childNodes].reverse();
-  while (pending.length) {
-    const node = pending.pop()!;
-    if (node === endPre) {
-      flushBlock();
-      inPre = false;
-    } else if (node === preLineBreak) {
-      requestPreBoundary("\n");
-    } else if (node === preSpace) {
-      requestPreBoundary(" ");
-    } else if (typeof node === "string") {
-      pushText(node);
-    } else if (defaultTreeAdapter.isTextNode(node)) {
+  type Frame = {
+    children: HtmlParent["childNodes"];
+    nextChild: number;
+    exit?: "\n" | " " | typeof endPre | typeof preLineBreak | typeof preSpace;
+  };
+  // One frame per open parent keeps traversal space proportional to tree depth.
+  const stack: Frame[] = [{ children: document.childNodes, nextChild: 0 }];
+  while (stack.length) {
+    const frame = stack.at(-1)!;
+    if (frame.nextChild === frame.children.length) {
+      stack.pop();
+      if (frame.exit === endPre) {
+        flushBlock();
+        inPre = false;
+      } else if (frame.exit === preLineBreak) {
+        requestPreBoundary("\n");
+      } else if (frame.exit === preSpace) {
+        requestPreBoundary(" ");
+      } else if (frame.exit) {
+        pushText(frame.exit);
+      }
+      continue;
+    }
+    const node = frame.children[frame.nextChild++];
+    if (defaultTreeAdapter.isTextNode(node)) {
       pushText(node.value);
     } else if (defaultTreeAdapter.isElementNode(node)) {
       const { tagName, childNodes, namespaceURI, attrs } = node;
@@ -584,29 +594,30 @@ function extractReadableHtml(html: string): { title?: string; content: string } 
         else pushText("\n");
         continue;
       }
-      let separator = "";
+      let exit: Frame["exit"];
       if (inPre) {
         // Preserve parsed text across nested markup. A <br> always breaks the line.
         // Block and space-separated children are kept apart from adjacent text.
         if (tagName === "br") pushText("\n");
         else if (blockTags.has(tagName)) {
           requestPreBoundary("\n");
-          pending.push(preLineBreak);
+          exit = preLineBreak;
         } else if (spaceSeparatedTags.has(tagName)) {
           requestPreBoundary(" ");
-          pending.push(preSpace);
+          exit = preSpace;
         }
       } else if (isHtml && tagName === "pre") {
         flushBlock();
         inPre = true;
-        pending.push(endPre);
-      } else if (blockTags.has(tagName)) separator = "\n";
-      else if (spaceSeparatedTags.has(tagName)) separator = " ";
-      if (separator) {
-        pushText(separator);
-        pending.push(separator);
+        exit = endPre;
+      } else if (blockTags.has(tagName)) {
+        pushText("\n");
+        exit = "\n";
+      } else if (spaceSeparatedTags.has(tagName)) {
+        pushText(" ");
+        exit = " ";
       }
-      for (let i = childNodes.length - 1; i >= 0; i--) pending.push(childNodes[i]);
+      stack.push({ children: childNodes, nextChild: 0, exit });
     }
   }
 
