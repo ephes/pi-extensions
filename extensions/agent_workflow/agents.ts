@@ -32,19 +32,19 @@ function sameGeneration(left: fs.BigIntStats, right: fs.BigIntStats): boolean {
     left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 
-function closeDiscoveryHandle(close: () => void, limitExceeded: boolean): void {
+function closeDiscoveryHandle(close: () => void, preserveOperationError: boolean): void {
   try {
     close();
   } catch (error) {
-    // The shared limit must reach the inventory-level refusal.
-    if (!limitExceeded) throw error;
+    if (!preserveOperationError) throw error;
   }
 }
 
-function readDefinition(filePath: string, remainingBytes: number, charge: (bytes: number) => void): string {
+/** @internal */
+export function readDefinition(filePath: string, remainingBytes: number, charge: (bytes: number) => void): string {
   // Follow intentional links, but never block opening a FIFO swapped into place.
   const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-  let limitExceeded = false;
+  let readFailed = false;
   try {
     const stat = fs.fstatSync(fd, { bigint: true });
     if (!stat.isFile() || stat.size > MAX_DEFINITION_BYTES) throw new Error("Invalid definition file.");
@@ -67,10 +67,10 @@ function readDefinition(filePath: string, remainingBytes: number, charge: (bytes
     }
     throw new Error("Definition grew while reading.");
   } catch (error) {
-    limitExceeded = error instanceof DiscoveryLimitError;
+    readFailed = true;
     throw error;
   } finally {
-    closeDiscoveryHandle(() => fs.closeSync(fd), limitExceeded);
+    closeDiscoveryHandle(() => fs.closeSync(fd), readFailed);
   }
 }
 
@@ -78,13 +78,17 @@ export function discoverBundledAgents(): AgentDiscoveryResult {
   const agents: AgentConfig[] = [];
   const diagnostics: string[] = [];
 
-  if (!fs.existsSync(AGENTS_DIR)) {
-    return { agents, agentsDir: AGENTS_DIR, diagnostics };
-  }
-
   let definitionBytes = 0;
   try {
-    const directory = fs.opendirSync(AGENTS_DIR);
+    let directory: fs.Dir;
+    try {
+      directory = fs.opendirSync(AGENTS_DIR);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return { agents, agentsDir: AGENTS_DIR, diagnostics };
+      }
+      throw error;
+    }
     let limitExceeded = false;
     try {
       let entries = 0;

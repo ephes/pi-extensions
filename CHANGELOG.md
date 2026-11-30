@@ -34,6 +34,8 @@
 
 - Return a tool error for missing or mixed agent workflow modes before creating prompts or launching delegates.
 - Size bundled definition read buffers to the admitted file length and remaining discovery budget, with one extra byte to detect growth or overflow.
+- Report a bundled agent discovery failure when the definitions directory cannot be opened, while treating a missing directory as an empty catalog.
+- Preserve the original bundled definition read error if closing the file also fails, while keeping the filename-only warning for that definition.
 - Preserve the bundled definition discovery limit refusal if closing a file or directory also fails, discarding the entire inventory.
 
 - Reject Kagi queries with unpaired surrogates before progress or request URL construction.

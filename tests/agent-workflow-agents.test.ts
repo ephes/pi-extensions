@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import agentWorkflowExtension from "../extensions/agent_workflow/index.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { discoverBundledAgents } from "../extensions/agent_workflow/agents.js";
+import { discoverBundledAgents, readDefinition } from "../extensions/agent_workflow/agents.js";
 
 test("discoverBundledAgents finds bundled implementer and reviewer definitions", () => {
   const discovery = discoverBundledAgents();
@@ -26,6 +26,27 @@ test("discoverBundledAgents finds bundled implementer and reviewer definitions",
   assert.deepEqual(reviewer?.tools, ["read", "grep", "find", "ls", "bash"]);
   assert.match(reviewer?.systemPrompt ?? "", /read-only/);
 });
+
+for (const code of ["ENOENT", "EACCES", "ENOTDIR"]) {
+  test(`directory open ${code} distinguishes missing from unreadable definitions`, (t) => {
+    const { agentsDir } = discoverBundledAgents();
+    const exists = fs.existsSync;
+    t.mock.method(fs, "existsSync", (file: fs.PathLike) => file === agentsDir ? false : exists(file));
+    const open = t.mock.method(fs, "opendirSync", () => {
+      throw Object.assign(new Error("private directory open error"), { code });
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+    assert.deepEqual(discoverBundledAgents(), {
+      agents: [],
+      agentsDir,
+      diagnostics: code === "ENOENT" ? [] : ["Bundled agent discovery failed: unable to read definitions directory."],
+    });
+    assert.equal(open.mock.callCount(), 1);
+    assert.deepEqual(open.mock.calls[0].arguments, [agentsDir]);
+  });
+}
 
 function fixtureDiscovery(t: import("node:test").TestContext, definitions: Record<string, string | Error>) {
   const agentsDir = discoverBundledAgents().agentsDir;
@@ -333,7 +354,7 @@ test("directory iterator errors discard partial discovery and close its descript
   const read = fs.Dir.prototype.readSync;
   let calls = 0;
   t.mock.method(fs.Dir.prototype, "readSync", function(this: fs.Dir) {
-    if (++calls > 1) throw new Error("private directory failure");
+    if (++calls > 1) throw Object.assign(new Error("private directory failure"), { code: "ENOENT" });
     return read.call(this);
   });
   const discovery = discoverBundledAgents();
@@ -437,3 +458,42 @@ test("definition read must consume its admitted length before accepting EOF", (t
   assert.deepEqual(discovery.agents, []);
   assert.deepEqual(discovery.diagnostics, ["Invalid bundled agent definition: short.md"]);
 });
+
+for (const shortRead of [true, false]) {
+  test(shortRead ? "a definition read rejection survives a close failure" : "a definition close failure rejects a successful read", (t) => {
+    const { agentsDir } = fixtureDiscovery(t, {
+      "bad.md": definition("name: bad\ndescription: synthetic"),
+      "valid.md": definition("name: valid\ndescription: healthy"),
+    });
+    const failingPath = path.join(agentsDir, "bad.md");
+    const open = fs.openSync;
+    let failingFd = -1;
+    t.mock.method(fs, "openSync", (file: string, flags: number) => {
+      const fd = open(file, flags);
+      if (file === failingPath) failingFd = fd;
+      return fd;
+    });
+    const read = fs.readSync;
+    t.mock.method(fs, "readSync", (fd: number, bytes: Buffer, offset: number, length: number, position: null) =>
+      shortRead && fd === failingFd ? 0 : read(fd, bytes, offset, length, position));
+    const close = fs.closeSync;
+    const closeError = new Error("private file close error");
+    t.mock.method(fs, "closeSync", (fd: number) => {
+      close(fd);
+      if (fd === failingFd) {
+        failingFd = -1;
+        throw closeError;
+      }
+    });
+    syncBuiltinESMExports();
+
+    const discovery = discoverBundledAgents();
+    assert.deepEqual(discovery.agents.map((agent) => agent.name), ["valid"]);
+    assert.deepEqual(discovery.diagnostics, ["Invalid bundled agent definition: bad.md"]);
+    assert.throws(
+      () => readDefinition(failingPath, 4 * 1024 * 1024, () => undefined),
+      shortRead ? { message: "Definition changed while reading." } : (error: unknown) => error === closeError,
+    );
+    assert.equal(failingFd, -1);
+  });
+}
