@@ -81,35 +81,42 @@ export default function kagiSearchExtension(pi: ExtensionAPI) {
       const relatedText = retainedRelated.size
         ? "\n\nRelated searches:\n" + Array.from(retainedRelated, (term) => `- ${term}`).join("\n")
         : "";
-      const rows: string[] = [];
+      const rows: { titleAndUrl: string; publishedLine: string; snippet: string | null | undefined }[] = [];
       const urls: string[] = [];
+      const seenUrls = new Set<string>();
       let remaining = RESULT_TEXT_MAX_CHARS - heading.length - relatedText.length - TRUNCATION_NOTICE.length;
       for (const result of results) {
         if (urls.length === limit) { truncated = true; break; }
         // Preserve complete usable URLs rather than returning broken prefixes.
         if (result.url.length > 2048) { truncated = true; continue; }
+        if (seenUrls.has(result.url)) { truncated = true; continue; }
+        seenUrls.add(result.url);
         const titleAndUrl = `\n\n${urls.length + 1}. ${clip(result.title, 512)}\n   URL: ${result.url}`;
         const published = formatPublishedDate(result.published);
         const publishedLine = published ? `\n   Published: ${published}` : "";
         const baseLength = titleAndUrl.length + publishedLine.length;
         if (baseLength > remaining) { truncated = true; continue; }
 
-        let snippetLine = "";
-        if (result.snippet) {
-          const prefix = "\n   Snippet: ";
-          const snippetBudget = Math.min(2048, remaining - baseLength - prefix.length);
-          if (snippetBudget > 0) snippetLine = prefix + clip(result.snippet, snippetBudget);
-          else truncated = true;
-        }
-        const text = titleAndUrl + snippetLine + publishedLine;
-        remaining -= text.length;
-        rows.push(text);
+        remaining -= baseLength;
+        rows.push({ titleAndUrl, publishedLine, snippet: result.snippet });
         urls.push(result.url);
       }
 
+      const resultText = rows.map(({ titleAndUrl, publishedLine, snippet }) => {
+        let snippetLine = "";
+        if (snippet) {
+          const prefix = "\n   Snippet: ";
+          const snippetBudget = Math.min(2048, remaining - prefix.length);
+          if (snippetBudget > 0) snippetLine = prefix + clip(snippet, snippetBudget);
+          else truncated = true;
+        }
+        remaining -= snippetLine.length;
+        return titleAndUrl + snippetLine + publishedLine;
+      }).join("");
+
       const relatedCount = urls.length ? retainedRelated.size : 0;
       if (relatedCount < originalRelatedCount) truncated = true;
-      let text = urls.length ? (heading + rows.join("") + relatedText).trim() : results.length
+      let text = urls.length ? (heading + resultText + relatedText).trim() : results.length
         ? `No results retained for "${retainedQuery}" within the output limits.`
         : `No results found for "${retainedQuery}".`;
       if (truncated) text += TRUNCATION_NOTICE;
