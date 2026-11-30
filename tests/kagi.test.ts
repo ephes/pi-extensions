@@ -612,27 +612,31 @@ test("registered search deduplicates exact result URLs before applying the resul
   assert.match(output, /\[Search output truncated\.\]$/);
 });
 
-test("registered search continues after a row cannot fit even without its snippet", async (t) => {
+test("registered search keeps a fitting duplicate after rejecting an over-budget row", async (t) => {
   const packed = Array.from({ length: 9 }, (_, i) => ({
     t: 0,
     url: `https://example.test/${i}/`.padEnd(2048, "u"),
     title: "T".repeat(512),
     snippet: "S".repeat(2048),
   }));
-  const tooLong = { t: 0, url: "https://example.test/long/".padEnd(500, "u"), title: "Unfit row".padEnd(512, "t"), snippet: "Extra text" };
+  const tooLong = { t: 0, url: "https://example.test/long/".padEnd(300, "u"), title: "Unfit row".padEnd(512, "t"), snippet: "Extra text" };
   const duplicate = { ...tooLong, title: "Shorter duplicate" };
+  const repeated = { ...duplicate, title: "Repeated row" };
   const later = { t: 0, url: "https://example.test/short?keep=%2F#target", title: "Later row" };
-  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [...packed, tooLong, duplicate, later] }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: [...packed, tooLong, duplicate, repeated, later] }));
 
-  const result = await registeredSearch().execute("test", { query: "query", limit: 10 }, undefined, undefined);
+  const result = await registeredSearch().execute("test", { query: "query", limit: 12 }, undefined, undefined);
   const output = result.content[0].text;
-  assert.deepEqual(result.details.urls, [...packed.map((row) => row.url), later.url]);
-  assert.equal(result.details.originalResultCount, 12);
-  assert.equal(result.details.resultCount, 10);
+  assert.equal(result.details.originalResultCount, 13);
+  assert.equal(result.details.resultCount, 11);
+  const urls = [...packed.map((row) => row.url), duplicate.url, later.url];
+  assert.deepEqual(result.details.urls, urls);
+  assert.deepEqual(output.match(/^ {3}URL: .+$/gm), urls.map((url) => `   URL: ${url}`));
   assert.equal(result.details.truncated, true);
   assert.ok(output.length <= 24_000);
-  assert.ok(output.includes(`10. Later row\n   URL: ${later.url}`));
-  assert.doesNotMatch(output, /Unfit row|Shorter duplicate/);
+  assert.match(output, /^10\. Shorter duplicate$/m);
+  assert.match(output, /^11\. Later row$/m);
+  assert.doesNotMatch(output, /Unfit row|Repeated row/);
   assert.match(output, /\[Search output truncated\.\]$/);
 });
 

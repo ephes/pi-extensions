@@ -90,7 +90,6 @@ export default function kagiSearchExtension(pi: ExtensionAPI) {
         // Preserve complete usable URLs rather than returning broken prefixes.
         if (result.url.length > 2048) { truncated = true; continue; }
         if (seenUrls.has(result.url)) { truncated = true; continue; }
-        seenUrls.add(result.url);
         const titleAndUrl = `\n\n${urls.length + 1}. ${clip(result.title, 512)}\n   URL: ${result.url}`;
         const published = formatPublishedDate(result.published);
         const publishedLine = published ? `\n   Published: ${published}` : "";
@@ -100,6 +99,7 @@ export default function kagiSearchExtension(pi: ExtensionAPI) {
         remaining -= baseLength;
         rows.push({ titleAndUrl, publishedLine, snippet: result.snippet });
         urls.push(result.url);
+        seenUrls.add(result.url);
       }
 
       const resultText = rows.map(({ titleAndUrl, publishedLine, snippet }) => {
