@@ -29,30 +29,15 @@ npm install
 
 ### Validation
 
-Preferred:
-
 ```bash
-just check
+just check        # = npm run check: eslint, tsc --noEmit, node:test suite (tsx)
 ```
 
-Available shorthands:
-
-```bash
-just lint
-just typecheck
-just test
-just check
-just loc
-```
-
-Equivalent npm commands:
-
-```bash
-npm run lint
-npm run typecheck
-npm test
-npm run check
-```
+Single steps: `just lint`, `just typecheck`, `just test` (or the matching
+`npm run` scripts). `npm run audit:prod` audits production dependencies.
+`just loc` counts TypeScript lines. The GitHub Actions workflow
+(`.github/workflows/ci.yml`) runs the same checks plus the audit, but only on
+manual dispatch, so run `just check` locally.
 
 ## Conventions
 
