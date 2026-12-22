@@ -44,6 +44,7 @@ manual dispatch, so run `just check` locally.
 - Keep tool names accurate and non-misleading.
 - Kagi result URLs must be absolute HTTP(S) without userinfo; reject invalid response evidence with fixed diagnostics before output retention.
 - Workflow process journeys must use synthetic prompts and either an invented local `pi` with IPC barriers or the lockfile-installed Pi against an invented loopback provider with a cleared environment; never invoke subscription-backed delegates or providers. Check chain handoff ordering, literal bounded text and prompt/group cleanup on success and abort. Report sandbox signal-policy skips explicitly.
+- Tests must never signal a process they did not start, even after a failure. Tests with invented PIDs replace `process.kill` and `spawn` for the whole file, not only per test, because timers of a failed test outlive its mocks. Real-process tests signal through the child handle, never through a recorded PID, and give their processes a watchdog.
 - Put reusable network/auth/parsing logic in `shared/`.
 - Keep bundled agent prompts in `agents/` and workflow templates in `prompts/`.
 - Add tests for security-sensitive helpers, parsing logic, and agent workflow behavior when practical.

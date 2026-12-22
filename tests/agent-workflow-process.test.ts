@@ -10,6 +10,10 @@ import { spawn } from "node:child_process";
 import extension from "../extensions/agent_workflow/index.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+// Cleanup never signals a recorded PID: once its process is gone, the number can
+// belong to a stranger. The tool retires its own groups, and watchdogs in the
+// invented processes bound whatever a failing test leaves behind.
+
 /** Whether this environment refuses signals to a live, owned process group (a sandbox). */
 async function ownedGroupSignalsDenied(): Promise<boolean> {
   const probe = spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], { detached: true, stdio: "ignore" });
@@ -21,7 +25,7 @@ async function ownedGroupSignalsDenied(): Promise<boolean> {
   } catch (error) {
     return (error as { code?: string }).code === "EPERM";
   } finally {
-    try { process.kill(probe.pid!, "SIGKILL"); } catch { /* Already gone. */ }
+    try { probe.kill("SIGKILL"); } catch { /* Denied by the sandbox. */ }
   }
 }
 
@@ -33,26 +37,22 @@ test("registered tool retires a real redirected descendant after a successful an
   }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-process-"));
   const sentinel = path.join(dir, "late-write");
-  const pidFile = path.join(dir, "pid");
   const oldPath = process.env.PATH;
   process.env.PATH = `${dir}${path.delimiter}${oldPath}`;
   t.after(() => {
     process.env.PATH = oldPath;
-    if (fs.existsSync(pidFile)) {
-      try { process.kill(-Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* Already retired. */ }
-    }
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const descendant = `require('node:fs').writeFileSync(${JSON.stringify(path.join(dir, "ready"))}, 'ready'); setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'late'), 1500); setInterval(() => {}, 1000);`;
+  const descendant = `require('node:fs').writeFileSync(${JSON.stringify(path.join(dir, "ready"))}, 'ready'); setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(sentinel)}, 'late'), 1500); setTimeout(() => process.exit(0), 15000);`;
   fs.writeFileSync(path.join(dir, "pi"), `#!${process.execPath}
 const fs = require('node:fs');
-fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' }).unref();
 const timer = setInterval(() => {
   if (!fs.existsSync(${JSON.stringify(path.join(dir, "ready"))})) return;
   clearInterval(timer);
   console.log(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'complete' }], stopReason: 'stop' } }));
 }, 10);
+setTimeout(() => process.exit(2), 15000).unref();
 `, { mode: 0o700 });
   let tool: { execute: (...args: unknown[]) => Promise<{ isError?: boolean; content: Array<{ text: string }> }> };
   extension({ registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI);
@@ -97,12 +97,7 @@ for (const abort of [false, true]) {
       process.env.PATH = oldPath;
       for (const step of [1, 2]) {
         if (!fs.existsSync(file(`step-${step}.json`))) continue;
-        const entry = record(step);
-        try { process.kill(-entry.pid, "SIGKILL"); } catch { /* Already retired. */ }
-        if (fs.existsSync(file(`ready-${step}`))) {
-          try { process.kill(Number(fs.readFileSync(file(`ready-${step}`), "utf8")), "SIGKILL"); } catch { /* Already retired. */ }
-        }
-        fs.rmSync(path.dirname(entry.taskPath), { recursive: true, force: true });
+        fs.rmSync(path.dirname(record(step).taskPath), { recursive: true, force: true });
       }
       fs.rmSync(dir, { recursive: true, force: true });
     });

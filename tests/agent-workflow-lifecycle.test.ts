@@ -1,4 +1,4 @@
-import test, { type TestContext } from "node:test";
+import test, { mock, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,6 +9,13 @@ import { EventEmitter } from "node:events";
 import extension from "../extensions/agent_workflow/index.js";
 import { discoverBundledAgents } from "../extensions/agent_workflow/agents.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+// The invented PIDs below can belong to strangers, and a failed test can leave a
+// run with live timers behind. These file-wide mocks are never restored, so the
+// per-test mocks in setup() fall back to a refusal instead of the real functions.
+const refusedKill = mock.method(process, "kill", () => { throw new Error("lifecycle tests must not signal real processes"); });
+mock.method(childProcess, "spawn", () => { throw new Error("lifecycle tests must not launch real processes"); });
+syncBuiltinESMExports();
 
 function setup(t: TestContext) {
   // Model POSIX groups on every host; no test sends real OS signals.
@@ -67,6 +74,27 @@ function setup(t: TestContext) {
   });
   return { children, execute, executeChain, executeParams, render, tasks, spawnOptions, spawnArgs };
 }
+
+test("a run left behind by an ended test cannot signal or launch real processes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let left!: Pick<ReturnType<typeof setup>, "children"> & { run: Promise<unknown> };
+  await t.test("ends mid-run", (inner) => {
+    const { children, execute } = setup(inner);
+    left = { children, run: execute() };
+    children[0].stdout.emit("data", Buffer.from([0xff]));
+    assert.deepEqual(children[0].signals, ["SIGTERM"]);
+  });
+  // Harmless even without the refusal; must hold before the escalation timer fires.
+  assert.throws(() => process.kill(process.pid, 0), /must not signal real processes/);
+  assert.throws(() => childProcess.spawn(process.execPath, ["--version"]), /must not launch real processes/);
+  const before = refusedKill.mock.callCount();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(refusedKill.mock.calls[before].arguments, [-left.children[0].pid, "SIGKILL"]);
+  assert.deepEqual(left.children[0].signals, ["SIGTERM"]);
+  left.children[0].emit("close", null, "SIGTERM");
+  for (let check = 0; check < 11; check++) t.mock.timers.tick(100);
+  await left.run;
+});
 
 test("abort escalates an unclosed child despite killed=true and waits for close", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -11,6 +11,7 @@
 - Show failed `kagi_search` and `web_content` calls as failures in the Pi terminal. The displays read an error flag that Pi does not pass with the result, so failures looked like “0 results” or “Page content fetched”.
 - Decode HTML pages that declare their charset only in a `<meta>` element, such as older ISO-8859-1 and Windows-1252 pages.
 - Test `agent_workflow` with the locked Pi release against a local synthetic provider.
+- Keep the workflow tests from signalling foreign processes. After a failed lifecycle test, a leftover timer could send `SIGKILL` to whatever process group owned an invented PID.
 
 - Deduplicate Kagi related searches after shortening them for display so identical suggestions share one slot.
 - Reserve space for Kagi result rows before adding optional snippets, and continue past rows whose title, complete URL and publication line exceed the remaining budget.
