@@ -21,7 +21,7 @@ pi install <path-to-pi-extensions>
 ### Git
 
 ```bash
-pi install git:github.com/jochen/pi-extensions
+pi install git:github.com/ephes/pi-extensions
 ```
 
 ## Current extensions

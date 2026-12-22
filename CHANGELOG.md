@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Point the README install command and the User-Agent of web and Kagi requests at the `ephes/pi-extensions` repository instead of an unrelated GitHub account.
+
 - Deduplicate Kagi related searches after shortening them for display so identical suggestions share one slot.
 - Reserve space for Kagi result rows before adding optional snippets, and continue past rows whose title, complete URL and publication line exceed the remaining budget.
 - Count each exact Kagi result URL once toward the retained result limit. Keep the first row that fits in API order, even if an earlier row for that URL exceeded the budget. Preserve the original result count.
