@@ -1,4 +1,4 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,9 +10,15 @@ import { spawn } from "node:child_process";
 import extension from "../extensions/agent_workflow/index.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-// Cleanup never signals a recorded PID: once its process is gone, the number can
-// belong to a stranger. The tool retires its own groups, and watchdogs in the
-// invented processes bound whatever a failing test leaves behind.
+// Once a process is gone, its number can belong to a stranger. Cleanup therefore
+// never signals a recorded PID, and the SIGKILL that the tool sends five seconds
+// after SIGTERM is withheld for the whole file. The tool's later probes still
+// report a group that survived SIGTERM; watchdogs bound the invented processes.
+const realKill = process.kill.bind(process);
+mock.method(process, "kill", (pid: number, signal?: Parameters<typeof process.kill>[1]) => {
+  if (signal === "SIGKILL") throw Object.assign(new Error("SIGKILL withheld by the tests"), { code: "ESRCH" });
+  return realKill(pid, signal);
+});
 
 /** Whether this environment refuses signals to a live, owned process group (a sandbox). */
 async function ownedGroupSignalsDenied(): Promise<boolean> {
