@@ -177,6 +177,26 @@ test("readable HTML omits hidden subtrees and keeps visible text in order", () =
   assert.equal(extractReadableText(html), "First paragraph\n\nSecond paragraph\n\n  keep();\n\nThird paragraph");
 });
 
+test("readable HTML keeps article headers and omits the site header", () => {
+  const html = "<body><header><p>Site logo</p></header>"
+    + "<main><header><h1>Section</h1></header>"
+    + "<article><header><nav>Share</nav><h2>Headline</h2><p>Lead</p><time>22.12.2026</time></header><p>Body</p></article></main>"
+    + "<div><header>Second site bar</header></div>"
+    + "<article>One<header>By Ada</header>Two</article>"
+    + "<article><pre>code<header>caption</header>more</pre></article></body>";
+  assert.equal(extractReadableText(html), [
+    "Section", "Headline", "Lead", "22.12.2026", "Body", "One", "By Ada", "Two", "code\ncaption\nmore",
+  ].join("\n\n"));
+});
+
+test("readable HTML keeps content that React streams into hidden segments", () => {
+  const html = '<main><!--$?--><template id="B:0"></template><p>Loading</p><!--/$--></main>'
+    + '<div hidden id="S:0"><p>Streamed article</p><p hidden>Hidden inside</p></div>'
+    + '<div hidden id="menu">Menu</div><div hidden>Unnamed</div><span hidden id="S:1">Inline</span>'
+    + '<script>$RC("B:0","S:0")</script>';
+  assert.equal(extractReadableText(html), "Loading\n\nStreamed article");
+});
+
 test("readable HTML preserves inline adjacency and structural boundaries", async (t) => {
   t.mock.method(dns, "lookup", async () => approved);
   const html = "<head><title>Fixture</title></head><body>Intro"

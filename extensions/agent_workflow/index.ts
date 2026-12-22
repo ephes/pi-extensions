@@ -18,6 +18,10 @@ const PROGRESS_FAILURE = new Error("Agent workflow progress delivery failed; ret
 const MAX_PROTOCOL_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_PROTOCOL_BYTES = 64 * 1024 * 1024;
 const MAX_PROTOCOL_EVENTS = 65536;
+// Streaming updates are discarded unread. Pi repeats up to 100 KB of command output
+// in each, ten times a second, so they only need a bound that ends runaway output.
+const MAX_UPDATE_BYTES = 8 * 1024 * 1024 * 1024;
+const MAX_UPDATE_EVENTS = 524288;
 const MAX_STDERR_BYTES = 64 * 1024;
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_MESSAGES = 256;
@@ -582,10 +586,10 @@ async function runSingleAgent(
       return currentResult;
     }
     // spawn reports a missing working directory as if the pi executable were missing.
-    const workingDir = cwd ?? defaultCwd;
+    const workingDir = path.resolve(defaultCwd, cwd ?? "");
     if (!isDirectory(workingDir)) {
       currentResult.exitCode = 1;
-      currentResult.errorMessage = `Working directory is not an accessible directory: ${clipText(workingDir, 512)}${workingDir.startsWith("~") ? ' ("~" is not expanded; use an absolute path)' : ""}`;
+      currentResult.errorMessage = `Working directory is not an accessible directory: ${clipText(workingDir, 512)}${workingDir.includes(`${path.sep}~`) ? ' ("~" is not expanded; use an absolute path)' : ""}`;
       return currentResult;
     }
     const temp = writeAgentInputFiles(agent.name, agent.systemPrompt, task);
@@ -614,6 +618,8 @@ async function runSingleAgent(
       let lineBytes = 0;
       let protocolBytes = 0;
       let protocolEvents = 0;
+      let updateBytes = 0;
+      let updateEvents = 0;
       let messageBytes = 0;
       const messageSizes: number[] = [];
       const warnOnce = (warning: string) => {
@@ -733,18 +739,31 @@ async function runSingleAgent(
         terminate();
       };
 
-      const processLine = (line: string) => {
-        if (!line.trim()) return;
-        if (++protocolEvents > MAX_PROTOCOL_EVENTS) {
-          failProtocol("Agent total protocol event limit exceeded (65,536); retry with a shorter task.");
+      const processLine = (line: string, bytes: number) => {
+        const blank = !line.trim();
+        let event: unknown;
+        try {
+          if (!blank) event = JSON.parse(line);
+        } catch {
+          failProtocol("Agent protocol contains invalid JSON.");
           return;
         }
 
-        let event: unknown;
-        try {
-          event = JSON.parse(line);
-        } catch {
-          failProtocol("Agent protocol contains invalid JSON.");
+        if (isRecord(event) && (event.type === "message_update" || event.type === "tool_execution_update")) {
+          updateBytes += bytes;
+          if (updateBytes > MAX_UPDATE_BYTES || ++updateEvents > MAX_UPDATE_EVENTS) {
+            failProtocol("Agent streaming update limit exceeded (8 GiB or 524,288 updates); retry with less command output or a shorter task.");
+          }
+          return;
+        }
+        protocolBytes += bytes;
+        if (protocolBytes > MAX_PROTOCOL_BYTES) {
+          failProtocol("Agent total protocol byte limit exceeded (64 MiB); retry with a shorter task.");
+          return;
+        }
+        if (blank) return;
+        if (++protocolEvents > MAX_PROTOCOL_EVENTS) {
+          failProtocol("Agent total protocol event limit exceeded (65,536); retry with a shorter task.");
           return;
         }
 
@@ -809,11 +828,6 @@ async function runSingleAgent(
       proc.stdout.on("data", (chunk) => {
         if (protocolError || signal?.reason === PROGRESS_FAILURE) return;
         const bytes: Buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-        if (bytes.length > MAX_PROTOCOL_BYTES - protocolBytes) {
-          failProtocol("Agent total protocol byte limit exceeded (64 MiB); retry with a shorter task.");
-          return;
-        }
-        protocolBytes += bytes.length;
         let offset = 0;
         while (offset < bytes.length) {
           const newline = bytes.indexOf(10, offset);
@@ -830,7 +844,7 @@ async function runSingleAgent(
             return;
           }
           if (newline !== -1) {
-            processLine(buffer);
+            processLine(buffer, lineBytes + 1);
             if (protocolError || signal?.reason === PROGRESS_FAILURE) return;
             buffer = "";
             lineBytes = 0;
@@ -867,7 +881,7 @@ async function runSingleAgent(
         if (!protocolError && signal?.reason !== PROGRESS_FAILURE) {
           try { buffer += decoder.decode(); }
           catch { failProtocol("Agent protocol contains incomplete UTF-8."); }
-          if (!protocolError && buffer.trim()) processLine(buffer);
+          if (!protocolError && lineBytes) processLine(buffer, lineBytes);
         }
         // Flush while the supervisor still owns this group, so observer failure
         // at EOF can terminate descendants before input-file cleanup.
@@ -876,6 +890,14 @@ async function runSingleAgent(
           currentResult.errorMessage = `${currentResult.errorMessage ? currentResult.errorMessage + " " : ""}Agent subprocess terminated by ${closeSignal}. Output may be incomplete.`;
         } else if (code === null) {
           currentResult.errorMessage = `${currentResult.errorMessage ? currentResult.errorMessage + " " : ""}Agent subprocess closed without an exit code. Output may be incomplete.`;
+        }
+        // Pi reports the unknown model but not why the session knows it and the agent does not.
+        if (code && currentResult.stderr.includes(`Model "${modelSelection.resolvedModel}" not found`)) {
+          const configured = agent.model && modelSelection.warning ? ` The configured model ${agent.model} is unavailable, too.` : "";
+          const reason = `Agents do not load Pi extensions, so they cannot use ${modelSelection.resolvedModel} if an extension registers it.${configured} Switch the session or the agent definition to a model from a built-in provider or models.json.`;
+          currentResult.errorMessage ??= reason;
+          // The fallback notice would contradict the failure. Every display shows warnings, but not every one errors.
+          currentResult.warnings = [reason, ...currentResult.warnings.filter((warning) => warning !== modelSelection.warning)];
         }
         closedCode = protocolError || signal?.reason === PROGRESS_FAILURE || closeSignal ? 1 : (code ?? 1);
         // close can precede descendant exit when descendants redirected their pipes.
@@ -932,7 +954,7 @@ async function runSingleAgent(
 const TaskItem = Type.Object({
   agent: Type.String({ description: "Name of the bundled agent to invoke." }),
   task: Type.String({ description: "Task to delegate to the bundled agent." }),
-  cwd: Type.Optional(Type.String({ description: "Working directory for the agent workflow process." })),
+  cwd: Type.Optional(Type.String({ description: "Working directory for this agent. Relative paths start at the top-level cwd, or at the session directory without one." })),
 });
 
 const AgentWorkflowParams = Type.Object({
@@ -940,7 +962,7 @@ const AgentWorkflowParams = Type.Object({
   task: Type.Optional(Type.String({ description: "Task to delegate (single mode)." })),
   tasks: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_PARALLEL_TASKS, description: "Up to 8 {agent, task} items for parallel execution." })),
   chain: Type.Optional(Type.Array(TaskItem, { maxItems: MAX_CHAIN_STEPS, description: "Up to 32 sequential {agent, task} steps. Use {previous} to insert prior output." })),
-  cwd: Type.Optional(Type.String({ description: "Working directory for the agent workflow process (single mode)." })),
+  cwd: Type.Optional(Type.String({ description: "Working directory for the agent, or the starting point for every task and chain step. Relative paths start at the session directory." })),
   mode: Type.Optional(StringEnum(["single", "parallel", "chain"] as const, { description: "Optional explicit mode for readability." })),
 });
 
@@ -1032,11 +1054,12 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         // Admit the complete submitted workflow before creating any prompt files.
         // System prompts count once per invocation; prepared chain context has its
         // separate, existing 12,000-character allowance.
-        const submitted = hasChain ? params.chain! : hasTasks ? params.tasks! : [{ agent: params.agent!, task: params.task!, cwd: params.cwd }];
+        const submitted = hasChain ? params.chain! : hasTasks ? params.tasks! : [{ agent: params.agent!, task: params.task!, cwd: undefined }];
         const submittedMode = hasChain ? "chain" : hasTasks ? "parallel" : "single";
-        let inputBytes = 0;
+        const workflowCwd = path.resolve(ctx.cwd, params.cwd ?? "");
+        let inputBytes = Buffer.byteLength(params.cwd ?? "");
         for (const item of submitted) {
-          if ([item.task, item.agent, item.cwd ?? ""].some(hasUnpairedSurrogate)) {
+          if ([item.task, item.agent, item.cwd ?? "", params.cwd ?? ""].some(hasUnpairedSurrogate)) {
             return { isError: true, content: toolContent("Agent workflow input must be valid Unicode text."),
               details: makeDetails(submittedMode)([]) };
           }
@@ -1086,7 +1109,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
               : undefined;
 
             const result = await runSingleAgent(
-              ctx.cwd,
+              workflowCwd,
               agents,
               availableModels,
               currentModel,
@@ -1144,7 +1167,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
 
           const results = await mapWithConcurrencyLimit(params.tasks, MAX_CONCURRENCY, async (taskItem, index) => {
             const result = await runSingleAgent(
-              ctx.cwd,
+              workflowCwd,
               agents,
               availableModels,
               currentModel,
@@ -1177,7 +1200,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
           const successCount = results.filter(isSuccessful).length;
           const summaries = results.map((result) => {
             const isError = !isSuccessful(result);
-            const resultText = isError ? getErrorText(result) : getSuccessText(result);
+            const resultText = isError ? result.errorMessage || getErrorText(result) : getSuccessText(result);
             const preview = resultText.length > 100 ? `${resultText.slice(0, 100)}...` : resultText;
             return `[${result.agent}] ${isError ? "failed" : "completed"}: ${preview || "(no output)"}`;
           });
@@ -1191,13 +1214,13 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
 
         if (params.agent && params.task) {
           const result = await runSingleAgent(
-            ctx.cwd,
+            workflowCwd,
             agents,
             availableModels,
             currentModel,
             params.agent,
             params.task,
-            params.cwd,
+            undefined,
             undefined,
             signal,
             workflowUpdate,
@@ -1334,7 +1357,8 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
           if (isError && single.stopReason) header += ` ${theme.fg("error", displayText(`[${single.stopReason}]`))}`;
           container.addChild(new Text(header, 0, 0));
           if (isError && single.errorMessage) container.addChild(new Text(theme.fg("error", displayText(`Error: ${single.errorMessage}`)), 0, 0));
-          if (single.warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(single.warnings))), 0, 0));
+          const warnings = single.warnings.filter((warning) => !isError || warning !== single.errorMessage);
+          if (warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(warnings))), 0, 0));
           container.addChild(new Spacer(1));
           container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
           container.addChild(new Text(theme.fg("dim", displayText(single.task)), 0, 0));

@@ -69,8 +69,8 @@ function setup(t: TestContext) {
   const executeChain = (chain: Array<{ agent: string; task: string }>, update?: (result: StubResult) => void) => tool.execute("test", { chain }, undefined, update, {
     cwd: process.cwd(), modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5.4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }] },
   });
-  const executeParams = (params: unknown) => tool.execute("test", params, undefined, undefined, {
-    cwd: process.cwd(), modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5.4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }] },
+  const executeParams = (params: unknown, context: Record<string, unknown> = {}) => tool.execute("test", params, undefined, undefined, {
+    cwd: process.cwd(), modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5.4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }] }, ...context,
   });
   return { children, execute, executeChain, executeParams, render, tasks, spawnOptions, spawnArgs };
 }
@@ -537,8 +537,90 @@ for (const [label, cwd] of [["missing", "/nonexistent/synthetic"], ["home shorth
     assert.equal(children.length, 0);
     assert.equal(temporary.mock.callCount(), 0);
     assert.equal(result.isError, true);
-    assert.ok(result.content[0].text!.includes(`Working directory is not an accessible directory: ${cwd}`));
+    assert.ok(result.content[0].text!.includes(`Working directory is not an accessible directory: ${path.resolve(cwd)}`));
     assert.equal(result.content[0].text!.includes('"~" is not expanded'), cwd.startsWith("~"));
+  });
+}
+
+function sessionDirectories(t: TestContext) {
+  // The session directory differs from the directory in which Pi was started.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-session-cwd-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const session = path.join(root, "session");
+  const other = path.join(root, "other");
+  for (const dir of [session, other]) fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+  return { session, other };
+}
+
+test("relative working directories resolve against the session directory", async (t) => {
+  const { children, executeParams, spawnOptions } = setup(t);
+  const { session, other } = sessionDirectories(t);
+  for (const [cwd, expected] of [
+    [undefined, session], ["", session], [".", session], ["sub", path.join(session, "sub")], ["../other", other], [other, other],
+  ]) {
+    const run = executeParams({ agent: "implementer", task: "synthetic", cwd }, { cwd: session });
+    const child = children.at(-1);
+    child?.stdout.emit("data", messageLine("answer"));
+    child?.emit("close", 0, null);
+    assert.equal((await run).isError, undefined);
+    assert.equal(spawnOptions.at(-1)!.cwd, expected, `cwd ${cwd}`);
+  }
+  const missing = executeParams({ agent: "implementer", task: "synthetic", cwd: "absent" }, { cwd: session });
+  assert.ok((await missing).content[0].text!.includes(path.join(session, "absent")));
+});
+
+test("a top-level working directory must be valid Unicode in every mode", async (t) => {
+  const { children, executeParams } = setup(t);
+  const item = { agent: "implementer", task: "synthetic" };
+  for (const params of [item, { chain: [item] }, { tasks: [item] }]) {
+    const result = await executeParams({ ...params, cwd: "synthetic \uD800" });
+    assert.equal(result.content[0].text, "Agent workflow input must be valid Unicode text.");
+  }
+  assert.equal(children.length, 0);
+});
+
+for (const mode of ["chain", "tasks"] as const) {
+  test(`a top-level working directory applies to every ${mode} item that does not leave it`, async (t) => {
+    const { children, executeParams, spawnOptions } = setup(t);
+    const { session, other } = sessionDirectories(t);
+    const run = executeParams({ cwd: "../other", [mode]: [undefined, "sub", session].map((cwd) => ({ agent: "implementer", task: "synthetic", cwd })) }, { cwd: session });
+    for (let i = 0; i < 3; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      children[i].stdout.emit("data", messageLine("answer"));
+      children[i].emit("close", 0, null);
+    }
+    assert.equal((await run).isError, undefined);
+    assert.deepEqual(spawnOptions.map((options) => options.cwd), [other, path.join(other, "sub"), session]);
+  });
+
+  test(`an unusable top-level working directory fails every ${mode} item before launch`, async (t) => {
+    const { children, executeParams } = setup(t);
+    const run = executeParams({ cwd: "~/absent", [mode]: [{ agent: "implementer", task: "synthetic" }] });
+    children[0]?.emit("close", 1, null);
+    const result = await run;
+    assert.equal(children.length, 0);
+    assert.equal(result.isError, true);
+    assert.match(result.details.results[0].errorMessage!, /not an accessible directory: .*\/~\/absent \("~" is not expanded/);
+  });
+}
+
+for (const mode of ["single", "chain", "tasks"] as const) {
+  test(`a model that only an extension registers fails with the reason in ${mode} mode`, async (t) => {
+    const { children, executeParams, render } = setup(t);
+    const model = { provider: "company", id: "model-1" };
+    // The long task adds a truncation warning that must not displace the reason.
+    const item = { agent: "implementer", task: "x".repeat(20000) };
+    const run = executeParams(mode === "single" ? item : { [mode]: [item] }, { model, modelRegistry: { getAvailable: () => [model] } });
+    children[0].stderr.emit("data", 'Error: Model "company/model-1" not found. Use --list-models to see available models.\n');
+    children[0].emit("close", 1, null);
+    const result = await run;
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text!, /do not load Pi extensions, so they cannot use company\/model-1/);
+    assert.doesNotMatch(result.content[0].text!, /falling back/);
+    for (const expanded of [false, true]) {
+      assert.equal(render(result, expanded).split("Agents do not load Pi extensions").length, 2, `expanded=${expanded}`);
+    }
+    assert.match(result.details.results[0].errorMessage!, /openai\/gpt-5\.4 is unavailable, too.*models\.json/);
   });
 }
 
@@ -1953,3 +2035,57 @@ test("total event work counts consumed and ignored events across chunks and cann
   assert.equal(children.length, 1);
   assert.equal(fs.existsSync(path.dirname(spawnArgs[0].at(-1)!.slice(1))), false);
 });
+
+const update = (type: string, bytes: number) => {
+  const line = JSON.stringify({ type, text: "" });
+  return line.replace('""', `"${"x".repeat(bytes - line.length - 1)}"`) + "\n";
+};
+
+test("streaming updates beyond both total limits do not end a working agent", async (t) => {
+  const { children, execute } = setup(t);
+  const run = execute();
+  const child = children[0];
+  const command = Buffer.from(update("tool_execution_update", 1024 * 1024));
+  for (let i = 0; i < 65; i++) child.stdout.emit("data", command);
+  const deltas = Buffer.from(update("message_update", 64).repeat(1024));
+  for (let i = 0; i < 65; i++) child.stdout.emit("data", deltas);
+  assert.deepEqual(child.signals, []);
+  child.stdout.emit("data", messageLine("finished"));
+  child.emit("close", 0, null);
+  const result = await run;
+  assert.equal(result.isError, undefined);
+  assert.equal(result.content[0].text, "finished");
+});
+
+test("streaming updates do not extend the limits of other events", async (t) => {
+  const { children, execute } = setup(t);
+  const run = execute();
+  const child = children[0];
+  const updates = Buffer.from(update("message_update", 64).repeat(1024));
+  const ignored = Buffer.from('{"type":"ignored"}\n'.repeat(1024));
+  for (let i = 0; i < 64; i++) for (const batch of [updates, ignored]) child.stdout.emit("data", batch);
+  assert.deepEqual(child.signals, []);
+  child.stdout.emit("data", '{"type":"ignored"}\n');
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  child.emit("close", null, "SIGTERM");
+  assert.match((await run).details.results[0].errorMessage!, /total protocol event limit/);
+});
+
+for (const [limit, bytes, count] of [["events", 64, 524288], ["bytes", 16 * 1024 * 1024, 512]] as const) {
+  test(`endless streaming updates are stopped by their own ${limit} limit`, async (t) => {
+    const { children, execute } = setup(t);
+    const run = execute();
+    const child = children[0];
+    child.stdout.emit("data", messageLine("partial"));
+    const perChunk = limit === "events" ? 1024 : 1;
+    const chunk = Buffer.from(update("tool_execution_update", bytes).repeat(perChunk));
+    for (let i = 0; i < count / perChunk; i++) child.stdout.emit("data", chunk);
+    assert.deepEqual(child.signals, []);
+    child.stdout.emit("data", update("message_update", 64));
+    assert.deepEqual(child.signals, ["SIGTERM"]);
+    child.emit("close", null, "SIGTERM");
+    const result = await run;
+    assert.equal(result.isError, true);
+    assert.match(result.details.results[0].errorMessage!, /streaming update limit exceeded/);
+  });
+}

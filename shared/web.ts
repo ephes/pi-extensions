@@ -23,9 +23,9 @@ const MAX_REDIRECTS = 5;
 const FETCH_DEADLINE_MS = 30_000;
 const DISPATCHER_CLEANUP_MS = 100;
 
-const noiseTags = new Set(["script", "style", "noscript", "svg", "iframe", "nav", "header", "footer", "aside", "template"]);
+const noiseTags = new Set(["script", "style", "noscript", "svg", "iframe", "nav", "footer", "aside", "template"]);
 const blockTags = new Set([
-  "p", "div", "section", "article", "main", "h1", "h2", "h3", "h4", "h5", "h6",
+  "p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6",
   "li", "ul", "ol", "blockquote", "pre", "tr", "table", "hr", "br",
   "address", "caption", "dd", "details", "dialog", "dl", "dt", "fieldset",
   "figcaption", "figure", "form", "legend", "menu", "search", "summary",
@@ -565,10 +565,11 @@ function extractReadableHtml(html: string): { title?: string; content: string } 
   type Frame = {
     children: HtmlParent["childNodes"];
     nextChild: number;
+    inArticle: boolean;
     exit?: "\n" | " " | typeof endPre | typeof preLineBreak | typeof preSpace;
   };
   // One frame per open parent keeps traversal space proportional to tree depth.
-  const stack: Frame[] = [{ children: document.childNodes, nextChild: 0 }];
+  const stack: Frame[] = [{ children: document.childNodes, nextChild: 0, inArticle: false }];
   while (stack.length) {
     const frame = stack.at(-1)!;
     if (frame.nextChild === frame.children.length) {
@@ -591,8 +592,11 @@ function extractReadableHtml(html: string): { title?: string; content: string } 
     } else if (defaultTreeAdapter.isElementNode(node)) {
       const { tagName, childNodes, namespaceURI, attrs } = node;
       const isHtml = namespaceURI === htmlConstants.NS.HTML;
-      if (isHtml && attrs.some(attr => attr.name === "hidden")) continue;
-      if (noiseTags.has(tagName) || tagName === "title") {
+      // React streams late content into <div hidden id="S:…"> and moves it into place with a script.
+      const isStreamedSegment = tagName === "div" && attrs.some(attr => attr.name === "id" && attr.value.startsWith("S:"));
+      if (isHtml && !isStreamedSegment && attrs.some(attr => attr.name === "hidden")) continue;
+      // A header inside an article or the main content holds its headline, lead, date and author.
+      if (noiseTags.has(tagName) || tagName === "title" || (tagName === "header" && !frame.inArticle)) {
         if (inPre) requestPreBoundary("\n");
         else pushText("\n");
         continue;
@@ -620,7 +624,8 @@ function extractReadableHtml(html: string): { title?: string; content: string } 
         pushText(" ");
         exit = " ";
       }
-      stack.push({ children: childNodes, nextChild: 0, exit });
+      const inArticle = frame.inArticle || tagName === "article" || tagName === "main";
+      stack.push({ children: childNodes, nextChild: 0, inArticle, exit });
     }
   }
 

@@ -2,10 +2,17 @@
 
 ## Unreleased
 
+- Stop ending agents in the middle of their work because of verbose commands or long tasks. Streaming updates no longer count toward the 64 MiB and 65,536-event limits of an agent run; they have their own limit of 8 GiB and 524,288 updates against runaway output.
+- Resolve a relative agent `cwd` against the session directory. It was resolved against the directory in which Pi was started, so an agent could work in the wrong project.
+- Apply the top-level `cwd` of a chain or parallel call to its steps and tasks instead of silently ignoring it.
+- Explain that agents do not load Pi extensions when a run fails because its model is registered by an extension.
+- Keep article headers (headline, lead, date, author) in `web_content`. Only headers outside `<article>` and `<main>` are omitted.
+- Keep content that React and Next.js stream into hidden `S:` blocks in `web_content`.
+
 - Point the README install command and the User-Agent of web and Kagi requests at the `ephes/pi-extensions` repository instead of an unrelated GitHub account.
 
 - Skip the system message that Pi reports at the start of every run. `agent_workflow` rejected it as malformed, so every single, parallel and chain call failed with Pi 1.5.0 and later.
-- Raise the agent protocol line limit from 1 MiB to 16 MiB so long runs and large images no longer fail after the work is done. The 64 MiB total limit is unchanged.
+- Raise the agent protocol line limit from 1 MiB to 16 MiB so long runs and large images no longer fail after the work is done.
 - Treat an agent run as successful when Pi recovers from a transient provider error and completes the answer.
 - Name a missing or unusable agent `cwd` instead of reporting `spawn pi ENOENT`.
 - Show failed `kagi_search` and `web_content` calls as failures in the Pi terminal. The displays read an error flag that Pi does not pass with the result, so failures looked like “0 results” or “Page content fetched”.
@@ -18,7 +25,7 @@
 - Count each exact Kagi result URL once toward the retained result limit. Keep the first row that fits in API order, even if an earlier row for that URL exceeded the budget. Preserve the original result count.
 
 - Keep the `web_content` HTML traversal stack proportional to nesting depth, even for wide sibling lists.
-- Omit HTML elements marked `hidden` and their descendants from readable `web_content` text.
+- Omit HTML elements marked `hidden` and their descendants from readable `web_content` text, except for streamed `S:` blocks.
 - Preserve indentation, spacing and blank lines in HTML preformatted blocks in `web_content`. Block children, table cells and media inside them stay separated, and whitespace-only blocks are dropped.
 - Use the HTML head title only as the `web_content` heading. Pages with no readable body text return the existing extraction error.
 - Preserve words split by HTML comment markers in `web_content`.
@@ -76,7 +83,7 @@
 
 - Enforce the eight-task parallel ceiling in the schema and before discovery/input preparation; oversized batches return one bounded error and no task results.
 
-- Bound each delegate’s total protocol work to 64 MiB stdout and 65,536 nonblank events, including ignored events; refuse exhaustion after earlier answers and retire the owned process before prompt cleanup.
+- Bound each delegate’s total protocol work to 64 MiB stdout and 65,536 nonblank events, including ignored events other than streaming updates; refuse exhaustion after earlier answers and retire the owned process before prompt cleanup.
 - Cancel response bodies delivered by noncooperative fetches after cancellation or deadline, observing cleanup failures while preserving the primary outcome.
 
 - Project external web, Kagi and workflow display text through public Pi TUI safe-text helpers before styling, preserving structured content, visible Unicode, tabs and line breaks.
