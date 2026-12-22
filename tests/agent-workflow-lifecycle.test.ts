@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
@@ -327,7 +328,7 @@ test("protocol overflow escalates, waits for reaping and cleans prompt", async (
   const run = execute();
   let settled = false;
   void run.then(() => { settled = true; });
-  children[0].stdout.emit("data", Buffer.alloc(1024 * 1024 + 1, 65));
+  children[0].stdout.emit("data", Buffer.alloc(16 * 1024 * 1024 + 1, 65));
   assert.deepEqual(children[0].signals, ["SIGTERM"]);
   t.mock.timers.tick(5000);
   assert.deepEqual(children[0].signals, ["SIGTERM", "SIGKILL"]);
@@ -337,7 +338,7 @@ test("protocol overflow escalates, waits for reaping and cleans prompt", async (
   children[0].emit("close", 0, null);
   const result = await run;
   assert.equal(result.isError, true);
-  assert.match(JSON.stringify(result), /exceeds 1 MiB/);
+  assert.match(JSON.stringify(result), /exceeds 16 MiB/);
   assert.equal(fs.existsSync(directory), false);
 });
 
@@ -389,14 +390,158 @@ test("oversized cumulative Pi agent_end event fails even after complete messages
   const run = execute();
   const child = children[0];
   child.stdout.emit("data", Buffer.concat([messageLine("completed"), Buffer.from('{"type":"agent_end","messages":[')]));
-  child.stdout.emit("data", Buffer.alloc(700000, 65));
-  child.stdout.emit("data", Buffer.alloc(400000, 65));
-  assert.deepEqual(child.signals, ["SIGTERM"]);
+  child.stdout.emit("data", Buffer.alloc(15 * 1024 * 1024, 65));
+  const admitted = [...child.signals];
+  child.stdout.emit("data", Buffer.alloc(1024 * 1024, 65));
+  const refused = [...child.signals];
   child.emit("close", 0, null);
   const result = await run;
+  assert.deepEqual(admitted, []);
+  assert.deepEqual(refused, ["SIGTERM"]);
   assert.equal(result.isError, true);
-  assert.match(JSON.stringify(result), /exceeds 1 MiB/);
+  assert.match(JSON.stringify(result), /exceeds 16 MiB/);
   assert.match(JSON.stringify(result.details.results[0].messages), /completed/);
+});
+
+test("a multi-megabyte cumulative agent_end event keeps the completed answer and the chain handoff", async (t) => {
+  const { children, tasks, execute } = setup(t);
+  const run = execute(undefined, true);
+  children[0].stdout.emit("data", messageLine("completed"));
+  children[0].stdout.emit("data", JSON.stringify({ type: "agent_end", messages: ["x".repeat(3 * 1024 * 1024)] }) + "\n");
+  children[0].emit("close", 0, null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(children[0].signals, []);
+  assert.equal(tasks[1], "Task: completed");
+  children[1].stdout.emit("data", messageLine("reviewed"));
+  children[1].emit("close", 0, null);
+  const result = await run;
+  assert.equal(result.isError, undefined);
+  assert.equal(result.content[0].text, "reviewed");
+});
+
+test("an answer too large to retain fails explicitly instead of handing off empty text", async (t) => {
+  const { children, execute } = setup(t);
+  const run = execute(undefined, true);
+  children[0].stdout.emit("data", messageLine("earlier"));
+  children[0].stdout.emit("data", JSON.stringify({ type: "message_end", message: {
+    role: "assistant", content: [{ type: "text", text: "short answer" }], stopReason: "stop",
+    providerExtra: "x".repeat(5 * 1024 * 1024),
+  } }) + "\n");
+  children[0].emit("close", 0, null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const launched = children.length;
+  children[1]?.emit("close", 1, null);
+  const result = await run;
+  assert.equal(launched, 1);
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text!, /answer exceeds the 4 MiB message limit/);
+});
+
+test("a chain answer just below the message limit survives detail eviction", async (t) => {
+  const { children, execute } = setup(t);
+  const run = execute(undefined, true);
+  children[0].stdout.emit("data", messageLine("first"));
+  children[0].emit("close", 0, null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const message = { role: "assistant", content: [{ type: "text", text: "short answer" }], stopReason: "stop", providerExtra: "" };
+  message.providerExtra = "x".repeat(4 * 1024 * 1024 - 128 - Buffer.byteLength(JSON.stringify(message)));
+  children[1].stdout.emit("data", JSON.stringify({ type: "message_end", message }) + "\n");
+  children[1].emit("close", 0, null);
+  const result = await run;
+  assert.equal(result.isError, undefined);
+  assert.match(result.content[0].text!, /short answer$/);
+});
+
+test("system messages are skipped without retention while other events stay validated", async (t) => {
+  const { children, execute } = setup(t);
+  const system = (content: unknown) => JSON.stringify({ type: "message_end", message: {
+    role: "system", content, sections: { base: "private system prompt" }, toolsAdded: [{ name: "read" }],
+  } }) + "\n";
+  const run = execute();
+  children[0].stdout.emit("data", system("private system prompt"));
+  children[0].stdout.emit("data", messageLine("answer"));
+  children[0].stdout.emit("data", system([{ type: "text", text: "private system prompt" }]));
+  children[0].emit("close", 0, null);
+  const result = await run;
+  assert.equal(result.isError, undefined);
+  assert.equal(result.content[0].text, "answer");
+  assert.equal(result.details.results[0].messages.length, 1);
+  assert.equal(result.details.results[0].usage.turns, 1);
+  assert.doesNotMatch(JSON.stringify(result), /private system prompt/);
+
+  const only = execute();
+  children[1].stdout.emit("data", system("private system prompt"));
+  children[1].emit("close", 0, null);
+  assert.match((await only).details.results[0].errorMessage!, /without a completed assistant answer/);
+
+  const contradictory = execute();
+  children[2].stdout.emit("data", system("private system prompt").replace("message_end", "tool_result_end"));
+  children[2].emit("close", 0, null);
+  assert.match((await contradictory).details.results[0].errorMessage!, /malformed message/);
+});
+
+for (const recovered of [true, false]) {
+  test(`provider error ${recovered ? "followed by a completed answer succeeds" : "after an answer still fails"}`, async (t) => {
+    const { children, execute } = setup(t);
+    const run = execute();
+    const failure = JSON.stringify({ type: "message_end", message: {
+      role: "assistant", content: [], stopReason: "error", errorMessage: "503 overloaded",
+    } }) + "\n";
+    const lines = [failure, messageLine("answer")];
+    for (const line of recovered ? lines : lines.reverse()) children[0].stdout.emit("data", line);
+    children[0].emit("close", 0, null);
+    const result = await run;
+    assert.equal(Boolean(result.isError), !recovered);
+    assert.equal(result.details.results[0].errorMessage, recovered ? undefined : "503 overloaded");
+    assert.match(result.content[0].text!, recovered ? /^answer$/ : /503 overloaded/);
+  });
+}
+
+for (const [label, cwd] of [["missing", "/nonexistent/synthetic"], ["home shorthand", "~/projects"], ["regular file", process.execPath]] as const) {
+  test(`${label} working directory is named before prompts or children exist`, async (t) => {
+    const { children, executeParams } = setup(t);
+    const temporary = t.mock.method(fs, "mkdtempSync", fs.mkdtempSync);
+    syncBuiltinESMExports();
+    const run = executeParams({ agent: "implementer", task: "synthetic", cwd });
+    // Settle an unexpected launch so a regression fails without hanging.
+    children[0]?.emit("close", 1, null);
+    const result = await run;
+    assert.equal(children.length, 0);
+    assert.equal(temporary.mock.callCount(), 0);
+    assert.equal(result.isError, true);
+    assert.ok(result.content[0].text!.includes(`Working directory is not an accessible directory: ${cwd}`));
+    assert.equal(result.content[0].text!.includes('"~" is not expanded'), cwd.startsWith("~"));
+  });
+}
+
+test("a directory without search permission is named before prompts or children exist", { skip: process.getuid?.() === 0 }, async (t) => {
+  const { children, executeParams } = setup(t);
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-locked-cwd-"));
+  t.after(() => fs.rmdirSync(cwd));
+  fs.chmodSync(cwd, 0o600);
+  const run = executeParams({ agent: "implementer", task: "synthetic", cwd });
+  children[0]?.emit("close", 1, null);
+  assert.ok((await run).content[0].text!.includes(`Working directory is not an accessible directory: ${cwd}`));
+  assert.equal(children.length, 0);
+});
+
+test("a parallel task with a missing working directory fails alone and long paths stay bounded", async (t) => {
+  const { children, executeParams } = setup(t);
+  const run = executeParams({ tasks: [
+    { agent: "implementer", task: "bad", cwd: "/nonexistent/" + "x".repeat(5000) },
+    { agent: "implementer", task: "good" },
+  ] });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  for (const child of children) {
+    child.stdout.emit("data", messageLine("answer"));
+    child.emit("close", 0, null);
+  }
+  assert.equal(children.length, 1);
+  const [bad, good] = (await run).details.results;
+  assert.match(bad.errorMessage!, /Working directory is not an accessible directory/);
+  assert.ok(bad.errorMessage!.length < 700);
+  assert.equal(good.exitCode, 0);
+  assert.equal(good.errorMessage, undefined);
 });
 
 test("stderr preserves split Unicode, trims leading fragments and bounds malformed bytes", async (t) => {

@@ -18,6 +18,7 @@ export interface ReadablePage {
 }
 
 const MAX_FETCH_BYTES = 1024 * 1024 * 2;
+const CHARSET_SCAN_BYTES = 1024;
 const MAX_REDIRECTS = 5;
 const FETCH_DEADLINE_MS = 30_000;
 const DISPATCHER_CLEANUP_MS = 100;
@@ -131,8 +132,10 @@ async function fetchPage(rawUrl: string, maxChars: number, signal: AbortSignal):
         throw new Error("Unsupported response Content-Type; expected text/html, application/xhtml+xml or text/plain.");
       }
 
-      const decoder = responseTextDecoder(contentType);
-      const { text, truncated: sourceTruncated } = await readResponseTextWithLimit(response, MAX_FETCH_BYTES, signal, decoder).catch((error: unknown) => {
+      const headerDecoder = responseTextDecoder(contentType);
+      const selectDecoder = (prefix: Uint8Array) => headerDecoder
+        ?? (mediaType === "text/html" ? declaredHtmlDecoder(prefix) : undefined) ?? new TextDecoder();
+      const { text, truncated: sourceTruncated } = await readResponseTextWithLimit(response, MAX_FETCH_BYTES, signal, selectDecoder).catch((error: unknown) => {
         signal.throwIfAborted();
         if (error instanceof EmptyResponseReadLimitError) throw error;
         throw new Error(`Unable to read response from ${displayUrl(currentUrl.toString())}; retry the request.`);
@@ -649,19 +652,48 @@ function extractEmbeddedIpv4(ip: string): string | undefined {
   return [high >> 8, high & 0xff, low >> 8, low & 0xff].join(".");
 }
 
-function responseTextDecoder(contentType: string | null): TextDecoder {
+function responseTextDecoder(contentType: string | null): TextDecoder | undefined {
   if (contentType !== null) {
     try {
       const charset = new MIMEType(contentType).params.get("charset");
       if (charset) return new TextDecoder(charset);
     } catch {
-      // Invalid media type syntax or an unsupported decoder label uses UTF-8.
+      // Invalid media type syntax or an unsupported decoder label counts as undeclared.
     }
   }
-  return new TextDecoder();
+  return undefined;
 }
 
-async function readResponseTextWithLimit(response: Response, maxBytes: number, signal: AbortSignal, decoder: TextDecoder): Promise<{ text: string; truncated: boolean }> {
+/** Decoder for the first supported charset that a <meta> element declares in the leading bytes. */
+function declaredHtmlDecoder(prefix: Uint8Array): TextDecoder | undefined {
+  // A UTF-8 byte order mark outranks the markup.
+  if (prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf) return undefined;
+  const pending: DefaultTreeAdapterTypes.ChildNode[] = [...parse(Buffer.from(prefix).toString("latin1")).childNodes].reverse();
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!defaultTreeAdapter.isElementNode(node)) continue;
+    if (node.tagName === "meta") {
+      const attributes = new Map(node.attrs.map(({ name, value }) => [name, value]));
+      const legacy = attributes.get("http-equiv")?.toLowerCase() === "content-type"
+        ? /charset\s*=\s*["']?([^\s;"']+)/i.exec(attributes.get("content") ?? "")?.[1]
+        : undefined;
+      const charset = attributes.get("charset") ?? legacy;
+      try {
+        if (charset) {
+          const decoder = new TextDecoder(charset);
+          // Markup readable as ASCII cannot be UTF-16; such a label means UTF-8.
+          return decoder.encoding.startsWith("utf-16") ? new TextDecoder() : decoder;
+        }
+      } catch {
+        // Skip an unsupported label.
+      }
+    }
+    pending.push(...[...node.childNodes].reverse());
+  }
+  return undefined;
+}
+
+async function readResponseTextWithLimit(response: Response, maxBytes: number, signal: AbortSignal, selectDecoder: (prefix: Uint8Array) => TextDecoder): Promise<{ text: string; truncated: boolean }> {
   if (!response.body) {
     return { text: "", truncated: false };
   }
@@ -672,13 +704,26 @@ async function readResponseTextWithLimit(response: Response, maxBytes: number, s
   let truncated = false;
   let text = "";
   let fullyRead = false;
+  let prefix: Uint8Array = new Uint8Array();
+  let decoder: TextDecoder | undefined;
+  const decodeChunk = (chunk: Uint8Array): string => {
+    if (decoder) return decoder.decode(chunk, { stream: true });
+    // Hold the leading bytes until a declared charset must have appeared.
+    prefix = prefix.length ? Buffer.concat([prefix, chunk]) : chunk;
+    return prefix.length < CHARSET_SCAN_BYTES ? "" : startDecoding();
+  };
+  const startDecoding = (): string => {
+    decoder = selectDecoder(prefix.subarray(0, CHARSET_SCAN_BYTES));
+    return decoder.decode(prefix, { stream: true });
+  };
 
   try {
     while (true) {
       const { done, value } = await withAbort(reader.read(), signal);
       if (done) {
         fullyRead = true;
-        text += decoder.decode();
+        if (!decoder) text += startDecoding();
+        text += decoder!.decode();
         break;
       }
       if (!value || value.byteLength === 0) {
@@ -694,13 +739,13 @@ async function readResponseTextWithLimit(response: Response, maxBytes: number, s
       }
 
       if (value.byteLength > remaining) {
-        text += decoder.decode(value.subarray(0, remaining), { stream: true });
+        text += decodeChunk(value.subarray(0, remaining));
         bytesRead += remaining;
         truncated = true;
         break;
       }
 
-      text += decoder.decode(value, { stream: true });
+      text += decodeChunk(value);
       bytesRead += value.byteLength;
     }
   } finally {

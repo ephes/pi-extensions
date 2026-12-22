@@ -2,15 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import dns from "node:dns/promises";
 import undici from "undici";
+import { initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
 import kagiSearch from "../extensions/kagi_search.js";
 import webContent from "../extensions/web_content.js";
 
-type Result = { isError?: boolean; content: Array<{ type: "text"; text: string }>; details?: Record<string, unknown> };
+type Result = { content: Array<{ type: "text"; text: string }>; details?: Record<string, unknown> };
 type Component = { render(width: number): string[] };
 type Tool = {
   execute(id: string, params: unknown, signal: undefined, update: (result: Result) => void): Promise<Result>;
   renderCall(args: unknown, theme: unknown): Component;
-  renderResult(result: Result, options: { expanded: boolean; isPartial: boolean }, theme: unknown): Component;
+  // Pi passes only content and details as the result; the error state is in the context.
+  renderResult(result: Result, options: { expanded: boolean; isPartial: boolean }, theme: unknown, context: { isError: boolean }): Component;
 };
 function register(extension: typeof webContent) {
   let tool!: Tool;
@@ -28,23 +30,42 @@ for (const [name, extension, details, success, running] of [
     const tool = register(extension);
     for (const expanded of [false, true]) {
       for (const diagnostic of ["HTTP 403: refused", "x".repeat(2000), ""]) {
-        const failed = render(tool.renderResult({ isError: true, content: [{ type: "text", text: diagnostic }], details }, { expanded, isPartial: false }, theme));
+        const failed = render(tool.renderResult({ content: [{ type: "text", text: diagnostic }], details }, { expanded, isPartial: false }, theme, { isError: true }));
         assert.match(failed, /\[error\]/);
         assert.match(failed, /failed/i);
         assert.doesNotMatch(failed, /\[success\]|Page content fetched|\d+ results/);
         assert.ok(failed.length < 800);
         if (diagnostic && diagnostic.length < 100) assert.match(failed, /HTTP 403: refused/);
       }
-      const empty = render(tool.renderResult({ content: [], details: {} }, { expanded, isPartial: false }, theme));
+      const empty = render(tool.renderResult({ content: [], details: {} }, { expanded, isPartial: false }, theme, { isError: false }));
       assert.match(empty, /\[success\]/);
       assert.match(empty, name === "search" ? /0 results/ : /Page content fetched/);
-      const normal = render(tool.renderResult({ content: [{ type: "text", text: "Useful content" }], details }, { expanded, isPartial: false }, theme));
+      const normal = render(tool.renderResult({ content: [{ type: "text", text: "Useful content" }], details }, { expanded, isPartial: false }, theme, { isError: false }));
       assert.ok(normal.includes(success));
       assert.match(normal, /\[success\]/);
       if (expanded) assert.match(normal, /Useful content/);
-      const partial = render(tool.renderResult({ isError: true, content: [] }, { expanded, isPartial: true }, theme));
+      const partial = render(tool.renderResult({ content: [] }, { expanded, isPartial: true }, theme, { isError: true }));
       assert.ok(partial.includes(running));
       assert.doesNotMatch(partial, /\[success\]|\[error\]/);
+    }
+  });
+}
+
+for (const [name, extension, args, failure] of [
+  ["web_content", webContent, { url: "https://public.example/" }, "Page fetch failed"],
+  ["kagi_search", kagiSearch, { query: "synthetic" }, "Kagi search failed"],
+] as const) {
+  test(`${name} failures are visible through Pi's own tool component`, () => {
+    initTheme("dark");
+    const component = new ToolExecutionComponent(name, "id", args, {}, register(extension) as never,
+      { requestRender() {} } as never, process.cwd());
+    component.updateResult({ content: [{ type: "text", text: "HTTP 404: synthetic" }], details: {}, isError: true }, false);
+    for (const expanded of [false, true]) {
+      component.setExpanded(expanded);
+      const output = render(component);
+      assert.ok(output.includes(failure), output);
+      assert.match(output, /HTTP 404: synthetic/);
+      assert.doesNotMatch(output, /Page content fetched|0 results/);
     }
   });
 }
@@ -57,8 +78,8 @@ for (const [label, isError, expanded, limit] of [
   test(`web ${label} preview clips at a Unicode scalar boundary`, () => {
     const tool = register(webContent);
     const preview = (text: string) => render(tool.renderResult({
-      isError, content: [{ type: "text", text }],
-    }, { expanded, isPartial: false }, theme)).split("\n")[1];
+      content: [{ type: "text", text }],
+    }, { expanded, isPartial: false }, theme, { isError })).split("\n")[1];
     const prefix = "x".repeat(limit - 1);
     assert.equal(preview(`${prefix}🙂tail`), `[dim]${prefix}...[/dim]`);
     assert.equal(preview(`${prefix.slice(1)}🙂tail`), `[dim]${prefix.slice(1)}🙂...[/dim]`);

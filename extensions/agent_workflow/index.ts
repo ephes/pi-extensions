@@ -14,7 +14,8 @@ import { REVIEWER_MODEL, resolveAgentModel, resolveReviewerModel, type ModelRef 
 
 const PROGRESS_FAILURE = new Error("Agent workflow progress delivery failed; retry the task.");
 
-const MAX_PROTOCOL_LINE_BYTES = 1024 * 1024;
+// Pi repeats every message of a run in its final agent_end line.
+const MAX_PROTOCOL_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_PROTOCOL_BYTES = 64 * 1024 * 1024;
 const MAX_PROTOCOL_EVENTS = 65536;
 const MAX_STDERR_BYTES = 64 * 1024;
@@ -447,6 +448,15 @@ function abortedResult(agent: string, task: string, step?: number): SingleResult
   };
 }
 
+function isDirectory(dir: string): boolean {
+  try {
+    fs.accessSync(dir, fs.constants.X_OK);
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function writeAgentInputFiles(agentName: string, prompt: string, task: string): { dir: string; systemPromptPath: string; taskPath: string } {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-workflow-"));
   const safeName = agentName.replace(/[^\w.-]+/g, "_");
@@ -571,6 +581,13 @@ async function runSingleAgent(
       currentResult.errorMessage = "Agent workflows require POSIX process groups; Windows is not supported.";
       return currentResult;
     }
+    // spawn reports a missing working directory as if the pi executable were missing.
+    const workingDir = cwd ?? defaultCwd;
+    if (!isDirectory(workingDir)) {
+      currentResult.exitCode = 1;
+      currentResult.errorMessage = `Working directory is not an accessible directory: ${clipText(workingDir, 512)}${workingDir.startsWith("~") ? ' ("~" is not expanded; use an absolute path)' : ""}`;
+      return currentResult;
+    }
     const temp = writeAgentInputFiles(agent.name, agent.systemPrompt, task);
     tempInputDir = temp.dir;
     tempSystemPromptPath = temp.systemPromptPath;
@@ -585,7 +602,7 @@ async function runSingleAgent(
 
     const exitCode = await new Promise<number>((resolve) => {
       const proc = spawn("pi", args, {
-        cwd: cwd ?? defaultCwd,
+        cwd: workingDir,
         shell: false,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
@@ -733,6 +750,8 @@ async function runSingleAgent(
 
         if (!isRecord(event)) return;
         if (event.type !== "message_end" && event.type !== "tool_result_end") return;
+        // Pi reports its system prompt as a message; it is neither output nor usage.
+        if (event.type === "message_end" && isRecord(event.message) && event.message.role === "system") return;
         if (!isConsumedMessage(event.message) ||
           (event.type === "tool_result_end" && event.message.role !== "toolResult")) {
           failProtocol("Agent protocol contains a malformed message.");
@@ -770,9 +789,14 @@ async function runSingleAgent(
               (part) => part.type === "text" && part.text.trim().length > 0,
             );
             currentResult.stopReason = message.stopReason;
-            if (message.errorMessage) currentResult.errorMessage = message.errorMessage;
+            // Pi retries transient provider errors itself; a later answer supersedes them.
+            currentResult.errorMessage = message.errorMessage;
           }
           retainMessage(message);
+          if (message.role === "assistant" && completedAnswer && currentResult.messages.length === 0) {
+            failProtocol("Agent answer exceeds the 4 MiB message limit; retry with a shorter task.");
+            return;
+          }
           emitUpdate();
         }
 
@@ -796,7 +820,7 @@ async function runSingleAgent(
           const end = newline === -1 ? bytes.length : newline;
           lineBytes += end - offset;
           if (lineBytes > MAX_PROTOCOL_LINE_BYTES) {
-            failProtocol("Agent protocol line exceeds 1 MiB.");
+            failProtocol("Agent protocol line exceeds 16 MiB.");
             return;
           }
           try {
@@ -1091,7 +1115,8 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
           }
 
           return {
-            content: toolContent(getSuccessText(results[results.length - 1])),
+            // Read before detail eviction, which can drop the message holding the answer.
+            content: toolContent(combineTextWithWarnings(previousOutput || "(no output)", results[results.length - 1].warnings)),
             details: makeDetails("chain")(results),
           };
         }

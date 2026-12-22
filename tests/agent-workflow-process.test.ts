@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import extension from "../extensions/agent_workflow/index.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -238,3 +241,85 @@ pump();
   assert.equal(fs.existsSync(path.dirname(record.task)), false);
   assert.throws(() => process.kill(record.pid, 0), { code: "ESRCH" });
 });
+
+for (const scenario of ["plain", "large", "retry"] as const) {
+  test(`locked Pi against a loopback provider completes the ${scenario} journey`,
+    { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
+    if (await ownedGroupSignalsDenied()) {
+      t.skip("Sandbox denies signals to a live owned process group");
+      return;
+    }
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-real-pi-")));
+    const oldEnv = { ...process.env };
+    let requests = 0;
+    const server = http.createServer((request, response) => {
+      request.resume().on("end", () => {
+        requests += 1;
+        if (scenario === "retry" && requests === 1) {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end('{"error":{"message":"overloaded, service unavailable"}}');
+          return;
+        }
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        const send = (delta: unknown, finish: string | null = null) => response.write(`data: ${JSON.stringify({
+          id: "synthetic", object: "chat.completion.chunk", created: 1, model: "fake-1",
+          choices: [{ index: 0, delta, finish_reason: finish }],
+        })}\n\n`);
+        if (scenario === "large" && requests === 1) {
+          send({ role: "assistant", tool_calls: Array.from({ length: 25 }, (_, index) => ({
+            index, id: `call-${index}`, type: "function", function: { name: "read", arguments: '{"path":"large.txt"}' },
+          })) });
+          send({}, "tool_calls");
+        } else {
+          send({ role: "assistant", content: "synthetic answer" });
+          send({}, "stop");
+        }
+        response.end("data: [DONE]\n\n");
+      });
+    });
+    t.after(async () => {
+      for (const key of Object.keys(process.env)) delete process.env[key];
+      Object.assign(process.env, oldEnv);
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const agentDir = path.join(dir, "agent");
+    fs.mkdirSync(agentDir);
+    fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { fake: {
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, api: "openai-completions", apiKey: "synthetic",
+      models: [{ id: "fake-1", contextWindow: 2000000 }],
+    } } }));
+    fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ retry: { baseDelayMs: 10 } }));
+    fs.writeFileSync(path.join(dir, "large.txt"), `${"x".repeat(97)}\n`.repeat(500));
+    // Only the locked development install, the invented provider and an empty home are reachable:
+    // no inherited credential or Pi setting can select a real provider.
+    const bin = fileURLToPath(new URL("../node_modules/.bin", import.meta.url));
+    // A missing local install must fail here, not fall through to a global pi on PATH.
+    fs.accessSync(path.join(bin, "pi"), fs.constants.X_OK);
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, {
+      PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+      HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1",
+    });
+    type Result = { isError?: boolean; content: Array<{ text: string }>; details: { results: Array<{ messages: Array<{ role: string }>; usage: { turns: number } }> } };
+    let tool!: { execute: (...args: unknown[]) => Promise<Result> };
+    extension({ registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI);
+    const model = { provider: "fake", id: "fake-1" };
+    const result = await tool.execute("real-pi", { agent: "implementer", task: "synthetic" }, t.signal, undefined, {
+      cwd: dir, model, modelRegistry: { getAvailable: () => [model] },
+    });
+    assert.equal(result.isError, undefined, JSON.stringify(result.content));
+    assert.match(result.content[0].text, /synthetic answer$/);
+    assert.equal(requests, scenario === "plain" ? 1 : 2);
+    const { messages, usage } = result.details.results[0];
+    assert.equal(usage.turns, requests);
+    assert.ok(messages.every(message => message.role !== "system"));
+    if (scenario === "large") {
+      const history = messages.filter(message => message.role === "toolResult");
+      assert.equal(history.length, 25);
+      assert.ok(Buffer.byteLength(JSON.stringify(history)) > 1024 * 1024, "the cumulative agent_end line must exceed 1 MiB");
+    }
+  });
+}

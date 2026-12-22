@@ -885,6 +885,49 @@ for (const { contentType, mediaType, encoding } of [
   });
 }
 
+const latin1Meta = '<meta charset="iso-8859-1">';
+for (const { name, contentType = "text/html", head, encoding, chunkBytes } of [
+  { name: "meta charset", head: latin1Meta, encoding: "latin1" },
+  { name: "meta charset without Content-Type", contentType: null, head: latin1Meta, encoding: "latin1" },
+  { name: "meta charset split across single-byte chunks", head: latin1Meta, encoding: "latin1", chunkBytes: 1 },
+  { name: "http-equiv declaration", head: '<META content="text/html; charset=windows-1252" HTTP-EQUIV=Content-Type>', encoding: "latin1" },
+  { name: "meta after an unsupported label", head: `<meta charset="bogus">${latin1Meta}`, encoding: "latin1" },
+  { name: "meta after an unsupported UTF-16-like label", head: `<meta charset="utf-16-invalid">${latin1Meta}`, encoding: "latin1" },
+  { name: "meta after an unsupported header label", contentType: "text/html; charset=bogus", head: latin1Meta, encoding: "latin1" },
+  { name: "header charset before meta", contentType: "text/html; charset=utf-8", head: latin1Meta, encoding: "utf8" },
+  { name: "byte order mark before meta", head: latin1Meta, encoding: "utf8" },
+  { name: "UTF-16 label in readable ASCII markup", head: '<meta charset="utf-16">', encoding: "utf8" },
+  { name: "UTF-16 alias in readable ASCII markup", head: '<meta charset="unicode">', encoding: "utf8" },
+  { name: "commented declaration", head: `<!-- ${latin1Meta} -->`, encoding: "utf8" },
+  { name: "scripted declaration", head: `<script>"${latin1Meta}"</script>`, encoding: "utf8" },
+  { name: "charset text in an unrelated meta", head: '<meta name="description" content="charset=iso-8859-1">', encoding: "utf8" },
+  { name: "declaration after 1024 bytes", head: `<!--${"x".repeat(1024)}-->${latin1Meta}`, encoding: "utf8" },
+  { name: "XHTML declaration", contentType: "application/xhtml+xml", head: '<meta charset="iso-8859-1" />', encoding: "utf8" },
+] as Array<{ name: string; contentType?: string | null; head: string; encoding: "latin1" | "utf8"; chunkBytes?: number }>) {
+  test(`HTML charset declaration: ${name}`, async (t) => {
+    t.mock.method(dns, "lookup", async () => approved);
+    const body = Buffer.from(`${name.startsWith("byte order") ? "\ufeff" : ""}<html><head>${head}<title>Öffnungszeiten</title></head><body><p>Bürgerbüro</p></body></html>`, encoding);
+    const size = chunkBytes ?? body.length;
+    t.mock.method(undici, "fetch", async () => new undici.Response(new ReadableStream({
+      start(controller) {
+        for (let at = 0; at < body.length; at += size) controller.enqueue(new Uint8Array(body.subarray(at, at + size)));
+        controller.close();
+      },
+    }), { headers: contentType === null ? {} : { "content-type": contentType } }));
+    const page = await fetchReadablePage("http://public.example/");
+    assert.equal(page.title, "Öffnungszeiten");
+    assert.equal(page.content, "Bürgerbüro");
+    assert.equal(page.truncated, false);
+  });
+}
+
+test("plain text never uses an HTML charset declaration", async (t) => {
+  t.mock.method(dns, "lookup", async () => approved);
+  const text = `${latin1Meta} Bürgerbüro`;
+  t.mock.method(undici, "fetch", async () => new undici.Response(text, { headers: { "content-type": "text/plain" } }));
+  assert.equal((await fetchReadablePage("http://public.example/")).content, text);
+});
+
 for (const contentType of ["application/pdf", "image/png", "application/octet-stream", "application/json", ""]) {
   test(`fetch rejects unsupported Content-Type ${contentType || "empty"} before reading its body`, async (t) => {
     t.mock.method(dns, "lookup", async () => approved);

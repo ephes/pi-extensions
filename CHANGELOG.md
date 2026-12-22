@@ -4,6 +4,14 @@
 
 - Point the README install command and the User-Agent of web and Kagi requests at the `ephes/pi-extensions` repository instead of an unrelated GitHub account.
 
+- Skip the system message that Pi reports at the start of every run. `agent_workflow` rejected it as malformed, so every single, parallel and chain call failed with Pi 1.5.0 and later.
+- Raise the agent protocol line limit from 1 MiB to 16 MiB so long runs and large images no longer fail after the work is done. The 64 MiB total limit is unchanged.
+- Treat an agent run as successful when Pi recovers from a transient provider error and completes the answer.
+- Name a missing or unusable agent `cwd` instead of reporting `spawn pi ENOENT`.
+- Show failed `kagi_search` and `web_content` calls as failures in the Pi terminal. The displays read an error flag that Pi does not pass with the result, so failures looked like “0 results” or “Page content fetched”.
+- Decode HTML pages that declare their charset only in a `<meta>` element, such as older ISO-8859-1 and Windows-1252 pages.
+- Test `agent_workflow` with the locked Pi release against a local synthetic provider.
+
 - Deduplicate Kagi related searches after shortening them for display so identical suggestions share one slot.
 - Reserve space for Kagi result rows before adding optional snippets, and continue past rows whose title, complete URL and publication line exceed the remaining budget.
 - Count each exact Kagi result URL once toward the retained result limit. Keep the first row that fits in API order, even if an earlier row for that URL exceeded the budget. Preserve the original result count.

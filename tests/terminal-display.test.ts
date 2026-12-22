@@ -9,7 +9,7 @@ const attack = "Grüße 東京\u001b]52;c;Y2xpcA==\u0007\u001b[2J\u001b[9;9H\u00
 type Component = { render(width: number): string[] };
 type Tool = {
   renderCall(args: unknown, theme: unknown): Component;
-  renderResult(result: unknown, options: { expanded: boolean; isPartial: boolean }, theme: unknown): Component;
+  renderResult(result: unknown, options: { expanded: boolean; isPartial: boolean }, theme: unknown, context: { isError: boolean }): Component;
 };
 const theme = {
   fg: (_color: string, text: string) => {
@@ -30,7 +30,7 @@ for (const [name, extension] of [["web", webContent], ["kagi", kagiSearch]] as c
     const result = { content: [{ type: "text", text: attack }], details: { title: attack, resultCount: 1 } };
     for (const expanded of [false, true]) {
       for (const isError of [false, true]) {
-        const output = render(tool.renderResult({ ...result, isError }, { expanded, isPartial: false }, theme));
+        const output = render(tool.renderResult(result, { expanded, isPartial: false }, theme, { isError }));
         for (const control of ["\u001b]52", "\u001b[2J", "\u001b[9;9H", "\u009b"]) assert.equal(output.includes(control), false);
         if (expanded || isError || name === "web") assert.match(output, /Grüße 東京/);
       }
@@ -51,12 +51,12 @@ test("workflow projects diagnostics, labels, tasks, tool arguments and Markdown 
   for (const mode of ["single", "chain", "parallel"]) {
     for (const expanded of [false, true]) {
       const result = { content: [], details: { mode, diagnostics: [attack], results: [entry] } };
-      const output = render(tool.renderResult(result, { expanded, isPartial: false }, theme));
+      const output = render(tool.renderResult(result, { expanded, isPartial: false }, theme, { isError: true }));
       for (const control of ["\u001b]52", "\u001b[2J", "\u001b[9;9H", "\u009b"]) assert.equal(output.includes(control), false);
       assert.match(output, /Grüße 東京/);
     }
   }
-  render(tool.renderResult({ content: [{ type: "text", text: attack }] }, { expanded: false, isPartial: false }, theme));
+  render(tool.renderResult({ content: [{ type: "text", text: attack }] }, { expanded: false, isPartial: false }, theme, { isError: true }));
   for (const args of [{ agent: attack, task: attack }, { chain: [{ agent: attack, task: attack }] }, { tasks: [{ agent: attack, task: attack }] }]) render(tool.renderCall(args, theme));
   assert.equal(entry.messages[0].content[0].text, attack);
 });
@@ -67,7 +67,7 @@ test("display projection preserves Unicode and newlines before application style
   assert.equal(displayText("-\ta\n\t-\tb\u0007\u001b[2J"), "-\ta\n\t-\tb ");
   const tool = register(webContent);
   const styledTheme = { fg: (_color: string, text: string) => `\u001b[32m${text}\u001b[0m`, bold: (text: string) => text };
-  const output = render(tool.renderResult({ content: [], details: { title: attack } }, { expanded: false, isPartial: false }, styledTheme));
+  const output = render(tool.renderResult({ content: [], details: { title: attack } }, { expanded: false, isPartial: false }, styledTheme, { isError: false }));
   assert.ok(output.includes("\u001b[32m"));
   assert.equal(output.includes("\u001b[31m"), false);
   assert.equal(output.includes("\u001b]52"), false);

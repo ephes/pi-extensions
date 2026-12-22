@@ -68,12 +68,13 @@ export default function webContentExtension(pi: ExtensionAPI) {
       return new Text(theme.fg("toolTitle", theme.bold("web_content ")) + theme.fg("accent", displayText(shortened)), 0, 0);
     },
 
-    renderResult(result, { expanded, isPartial }, theme) {
+    renderResult(result, { expanded, isPartial }, theme, context) {
       if (isPartial) {
         return new Text(theme.fg("accent", "Fetching page content..."), 0, 0);
       }
 
-      if (result.isError) {
+      // Pi passes only content and details as the result.
+      if (context.isError) {
         const diagnostic = result.content.find((item) => item.type === "text")?.text ?? "";
         const limit = expanded ? 640 : 160;
         const preview = diagnostic.length > limit ? `${clipText(diagnostic, limit)}...` : diagnostic;
