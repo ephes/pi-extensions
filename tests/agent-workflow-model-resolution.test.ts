@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveAgentModel } from "../extensions/agent_workflow/model_resolution.js";
+import { resolveAgentModel, resolveReviewerModel, REVIEWER_MODEL } from "../extensions/agent_workflow/model_resolution.js";
 
 test("resolveAgentModel keeps the requested model when it is available", () => {
   const resolved = resolveAgentModel(
@@ -77,4 +77,12 @@ test("resolveAgentModel returns a helpful error when no authenticated models are
 
   assert.equal(resolved.resolvedModel, undefined);
   assert.match(resolved.warning ?? "", /no authenticated Pi models are configured/i);
+});
+
+test("resolveReviewerModel names login and catalog refresh when Pi does not offer the reviewer model", () => {
+  const resolved = resolveReviewerModel(REVIEWER_MODEL, [{ provider: "openai-codex", id: "gpt-6.1-sol" }]);
+
+  assert.equal(resolved.resolvedModel, undefined);
+  assert.match(resolved.warning ?? "", /\/login/);
+  assert.match(resolved.warning ?? "", /pi update --models/);
 });

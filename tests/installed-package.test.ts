@@ -188,7 +188,7 @@ test("installed task file becomes the exact initial message through Pi's own @fi
   // turn. Run that host code on the generated file while it still exists; no
   // model or real child is started.
   // Pi does not export its @file processor, so this deliberately imports the
-  // internal module of the locked dev install (verified with Pi 1.5.0). If a Pi
+  // internal module of the locked dev install (verified with Pi 1.5.0 and 1.12.0). If a Pi
   // update moves it, fail with a clear message instead of a bare import error.
   const hostEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
   const hostVersion = (JSON.parse(fs.readFileSync(path.join(path.dirname(hostEntry), "..", "package.json"), "utf8")) as { version: string }).version;

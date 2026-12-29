@@ -7,7 +7,7 @@ import kagiSearch from "../extensions/kagi_search.js";
 import webContent from "../extensions/web_content.js";
 
 type Result = { content: Array<{ type: "text"; text: string }>; details?: Record<string, unknown> };
-type Component = { render(width: number): string[] };
+type Component = { render(width: number): readonly string[] };
 type Tool = {
   execute(id: string, params: unknown, signal: undefined, update: (result: Result) => void): Promise<Result>;
   renderCall(args: unknown, theme: unknown): Component;

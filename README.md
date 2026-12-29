@@ -94,7 +94,9 @@ Bundled agent frontmatter uses these model IDs:
 The bundled `reviewer` requires the exact provider-qualified model above in its
 frontmatter and Pi's authenticated model list. Authenticate `openai-codex` via
 `/login` and ensure `gpt-6.2-sol` is available before using `/review` or a chain
-containing the reviewer. Missing, bare or different configured models, and an
+containing the reviewer. Pi bundles that model since 1.6.0. On Pi 1.5.x, or whenever
+`pi --list-models` does not show it, update Pi or refresh its model catalog with
+`pi update --models`. Missing, bare or different configured models, and an
 unavailable approved model, fail before review prompt files or children are
 created. Chains and parallel batches containing the reviewer are refused as a
 whole before any step or task launches. The reviewer never falls back to another
@@ -224,8 +226,8 @@ Real-process workflow tests use an invented local `pi` executable with IPC
 file barriers, or the lockfile-installed Pi against an invented provider on
 127.0.0.1 with an empty home, its own Pi directory and no inherited environment.
 They never reach a real provider. The locked-Pi journeys check the actual event
-stream for a plain answer, a run whose `agent_end` line exceeds 1 MiB and a
-provider error that Pi retries. Two-step journeys inspect the
+stream for a plain answer, a run whose `agent_end` line exceeds 1 MiB, a
+provider error that Pi retries and a run that Pi compacts midway. Two-step journeys inspect the
 private prompt handoff, including literal dollar syntax and repeated-placeholder
 budgets, and require previous-group retirement before the next launch. Success
 and second-step cancellation both remove prompt files/directories and retire

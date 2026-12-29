@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Name the way out when Pi does not know the reviewer model yet. Pi bundles `gpt-6.2-sol` since 1.6.0, but the refusal on the supported Pi 1.5.x only suggested `/login`.
+- Run the checks against Pi 1.12.0 and refresh the locked dependencies within their ranges, which clears all known advisories in the development tree. Pi 1.5.0 remains the minimum.
+
 - Stop ending agents in the middle of their work because of verbose commands or long tasks. Streaming updates no longer count toward the 64 MiB and 65,536-event limits of an agent run; they have their own limit of 8 GiB and 524,288 updates against runaway output.
 - Resolve a relative agent `cwd` against the session directory. It was resolved against the directory in which Pi was started, so an agent could work in the wrong project.
 - Apply the top-level `cwd` of a chain or parallel call to its steps and tasks instead of silently ignoring it.

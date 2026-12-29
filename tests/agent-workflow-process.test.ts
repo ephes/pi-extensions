@@ -243,7 +243,7 @@ pump();
   assert.throws(() => process.kill(record.pid, 0), { code: "ESRCH" });
 });
 
-for (const scenario of ["plain", "large", "retry"] as const) {
+for (const scenario of ["plain", "large", "retry", "compact"] as const) {
   test(`locked Pi against a loopback provider completes the ${scenario} journey`,
     { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
     if (await ownedGroupSignalsDenied()) {
@@ -253,9 +253,16 @@ for (const scenario of ["plain", "large", "retry"] as const) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-real-pi-")));
     const oldEnv = { ...process.env };
     let requests = 0;
+    let summaries = 0;
+    let compacted = false;
     const server = http.createServer((request, response) => {
-      request.resume().on("end", () => {
+      let body = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; }).on("end", () => {
         requests += 1;
+        // Agent turns declare tools; Pi's request for a compaction summary does not.
+        const isSummary = !JSON.parse(body).tools;
+        if (isSummary) summaries += 1;
+        else compacted ||= body.includes("synthetic summary");
         if (scenario === "retry" && requests === 1) {
           response.writeHead(503, { "content-type": "application/json" });
           response.end('{"error":{"message":"overloaded, service unavailable"}}');
@@ -270,6 +277,14 @@ for (const scenario of ["plain", "large", "retry"] as const) {
           send({ role: "assistant", tool_calls: Array.from({ length: 25 }, (_, index) => ({
             index, id: `call-${index}`, type: "function", function: { name: "read", arguments: '{"path":"large.txt"}' },
           })) });
+          send({}, "tool_calls");
+        } else if (isSummary) {
+          send({ role: "assistant", content: "synthetic summary" });
+          send({}, "stop");
+        } else if (scenario === "compact" && !compacted && requests < 12) {
+          send({ role: "assistant", tool_calls: [{
+            index: 0, id: `call-${requests}`, type: "function", function: { name: "read", arguments: '{"path":"large.txt"}' },
+          }] });
           send({}, "tool_calls");
         } else {
           send({ role: "assistant", content: "synthetic answer" });
@@ -290,7 +305,7 @@ for (const scenario of ["plain", "large", "retry"] as const) {
     fs.mkdirSync(agentDir);
     fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { fake: {
       baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, api: "openai-completions", apiKey: "synthetic",
-      models: [{ id: "fake-1", contextWindow: 2000000 }],
+      models: [{ id: "fake-1", contextWindow: scenario === "compact" ? 60000 : 2000000 }],
     } } }));
     fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ retry: { baseDelayMs: 10 } }));
     fs.writeFileSync(path.join(dir, "large.txt"), `${"x".repeat(97)}\n`.repeat(500));
@@ -313,9 +328,11 @@ for (const scenario of ["plain", "large", "retry"] as const) {
     });
     assert.equal(result.isError, undefined, JSON.stringify(result.content));
     assert.match(result.content[0].text, /synthetic answer$/);
-    assert.equal(requests, scenario === "plain" ? 1 : 2);
     const { messages, usage } = result.details.results[0];
-    assert.equal(usage.turns, requests);
+    assert.equal(summaries, scenario === "compact" ? 1 : 0);
+    assert.equal(compacted, scenario === "compact", "the run must continue from the compaction summary");
+    assert.equal(usage.turns, requests - summaries);
+    if (scenario !== "compact") assert.equal(requests, scenario === "plain" ? 1 : 2);
     assert.ok(messages.every(message => message.role !== "system"));
     if (scenario === "large") {
       const history = messages.filter(message => message.role === "toolResult");

@@ -74,7 +74,7 @@ export function resolveReviewerModel(
     return { requestedModel, warning: `Bundled reviewer requires ${REVIEWER_MODEL}; set that exact model in agents/reviewer.md. Review model fallback is disabled.` };
   }
   if (!availableModels.some(model => formatModelRef(model) === REVIEWER_MODEL)) {
-    return { requestedModel, warning: `Bundled reviewer requires authenticated ${REVIEWER_MODEL}. Run /login or configure credentials for that provider. Review model fallback is disabled.` };
+    return { requestedModel, warning: `Bundled reviewer requires authenticated ${REVIEWER_MODEL}. Run /login or configure credentials for that provider. If Pi does not list the model, run "pi update --models" or update Pi to 1.6.0 or newer. Review model fallback is disabled.` };
   }
   return { requestedModel, resolvedModel: REVIEWER_MODEL };
 }
