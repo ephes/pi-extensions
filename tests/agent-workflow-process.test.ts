@@ -6,7 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import extension from "../extensions/agent_workflow/index.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -243,7 +243,7 @@ pump();
   assert.throws(() => process.kill(record.pid, 0), { code: "ESRCH" });
 });
 
-for (const scenario of ["plain", "large", "retry", "compact"] as const) {
+for (const scenario of ["plain", "large", "retry", "compact", "review"] as const) {
   test(`locked Pi against a loopback provider completes the ${scenario} journey`,
     { skip: process.platform === "win32", timeout: 60000 }, async (t) => {
     if (await ownedGroupSignalsDenied()) {
@@ -255,10 +255,12 @@ for (const scenario of ["plain", "large", "retry", "compact"] as const) {
     let requests = 0;
     let summaries = 0;
     let compacted = false;
+    const bodies: Array<{ tools?: Array<{ function: { name: string } }>; messages: unknown }> = [];
     const server = http.createServer((request, response) => {
       let body = "";
       request.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; }).on("end", () => {
         requests += 1;
+        bodies.push(JSON.parse(body));
         // Agent turns declare tools; Pi's request for a compaction summary does not.
         const isSummary = !JSON.parse(body).tools;
         if (isSummary) summaries += 1;
@@ -277,6 +279,11 @@ for (const scenario of ["plain", "large", "retry", "compact"] as const) {
           send({ role: "assistant", tool_calls: Array.from({ length: 25 }, (_, index) => ({
             index, id: `call-${index}`, type: "function", function: { name: "read", arguments: '{"path":"large.txt"}' },
           })) });
+          send({}, "tool_calls");
+        } else if (scenario === "review" && requests === 1) {
+          send({ role: "assistant", tool_calls: [{
+            index: 0, id: "call-1", type: "function", function: { name: "bash", arguments: '{"command":"echo late > written-by-review"}' },
+          }] });
           send({}, "tool_calls");
         } else if (isSummary) {
           send({ role: "assistant", content: "synthetic summary" });
@@ -303,9 +310,11 @@ for (const scenario of ["plain", "large", "retry", "compact"] as const) {
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     const agentDir = path.join(dir, "agent");
     fs.mkdirSync(agentDir);
-    fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { fake: {
+    // The reviewer accepts one exact model name; here it leads to the invented provider.
+    const model = scenario === "review" ? { provider: "openai-codex", id: "gpt-6.2-sol" } : { provider: "fake", id: "fake-1" };
+    fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { [model.provider]: {
       baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, api: "openai-completions", apiKey: "synthetic",
-      models: [{ id: "fake-1", contextWindow: scenario === "compact" ? 60000 : 2000000 }],
+      models: [{ id: model.id, contextWindow: scenario === "compact" ? 60000 : 2000000 }],
     } } }));
     fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ retry: { baseDelayMs: 10 } }));
     fs.writeFileSync(path.join(dir, "large.txt"), `${"x".repeat(97)}\n`.repeat(500));
@@ -319,11 +328,18 @@ for (const scenario of ["plain", "large", "retry", "compact"] as const) {
       PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
       HOME: dir, TMPDIR: dir, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1",
     });
+    if (scenario === "review") {
+      fs.writeFileSync(path.join(dir, "tracked.txt"), "synthetic before\n");
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { cwd: dir, stdio: "ignore" });
+      git("init");
+      git("add", "tracked.txt");
+      git("commit", "-m", "synthetic");
+      fs.writeFileSync(path.join(dir, "tracked.txt"), "synthetic after\n");
+    }
     type Result = { isError?: boolean; content: Array<{ text: string }>; details: { results: Array<{ messages: Array<{ role: string }>; usage: { turns: number } }> } };
     let tool!: { execute: (...args: unknown[]) => Promise<Result> };
     extension({ registerTool(value: typeof tool) { tool = value; } } as unknown as ExtensionAPI);
-    const model = { provider: "fake", id: "fake-1" };
-    const result = await tool.execute("real-pi", { agent: "implementer", task: "synthetic" }, t.signal, undefined, {
+    const result = await tool.execute("real-pi", { agent: scenario === "review" ? "reviewer" : "implementer", task: "synthetic" }, t.signal, undefined, {
       cwd: dir, model, modelRegistry: { getAvailable: () => [model] },
     });
     assert.equal(result.isError, undefined, JSON.stringify(result.content));
@@ -334,6 +350,11 @@ for (const scenario of ["plain", "large", "retry", "compact"] as const) {
     assert.equal(usage.turns, requests - summaries);
     if (scenario !== "compact") assert.equal(requests, scenario === "plain" ? 1 : 2);
     assert.ok(messages.every(message => message.role !== "system"));
+    if (scenario === "review") {
+      assert.deepEqual(bodies[0].tools?.map(tool => tool.function.name).sort(), ["find", "grep", "ls", "read"]);
+      assert.equal(fs.existsSync(path.join(dir, "written-by-review")), false, "the reviewer must not be able to run commands");
+      assert.match(JSON.stringify(bodies[0].messages), /-synthetic before.*\+synthetic after/);
+    }
     if (scenario === "large") {
       const history = messages.filter(message => message.role === "toolResult");
       assert.equal(history.length, 25);

@@ -15,6 +15,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 // per-test mocks in setup() fall back to a refusal instead of the real functions.
 const refusedKill = mock.method(process, "kill", () => { throw new Error("lifecycle tests must not signal real processes"); });
 mock.method(childProcess, "spawn", () => { throw new Error("lifecycle tests must not launch real processes"); });
+// The reviewer's changes come from Git; report a clean invented repository.
+mock.method(childProcess, "spawnSync", (_command: string, args: string[]) =>
+  ({ status: 0, stdout: Buffer.from(args.includes("rev-parse") ? "/synthetic\n" : "") }));
 syncBuiltinESMExports();
 
 function setup(t: TestContext) {
@@ -620,7 +623,7 @@ for (const mode of ["single", "chain", "tasks"] as const) {
     for (const expanded of [false, true]) {
       assert.equal(render(result, expanded).split("Agents do not load Pi extensions").length, 2, `expanded=${expanded}`);
     }
-    assert.match(result.details.results[0].errorMessage!, /openai\/gpt-5\.4 is unavailable, too.*models\.json/);
+    assert.match(result.details.results[0].errorMessage!, /openai-codex\/gpt-6\.2-sol is unavailable, too.*models\.json/);
   });
 }
 
@@ -1543,7 +1546,7 @@ for (const mode of ["single", "chain", "parallel"] as const) {
 
 test("model provenance distinguishes requested, selected and observed across turns", async (t) => {
   const { children, execute } = setup(t);
-  for (const models of [["gpt-5.4"], ["openai/gpt-5.4"], ["other-model", undefined], [undefined], ["other-model", "gpt-5.4"]]) {
+  for (const models of [["gpt-6.2-sol"], ["openai-codex/gpt-6.2-sol"], ["other-model", undefined], [undefined], ["other-model", "gpt-6.2-sol"]]) {
     const run = execute();
     const child = children.at(-1)!;
     for (const model of models) child.stdout.emit("data", JSON.stringify({ type: "message_end", message: {
@@ -1555,11 +1558,11 @@ test("model provenance distinguishes requested, selected and observed across tur
     const provenance = result.details.results[0] as typeof result.details.results[0] & {
       model: string; requestedModel: string; selectedModel: string; observedModel?: string;
     };
-    assert.equal(provenance.requestedModel, "openai/gpt-5.4");
-    assert.equal(provenance.selectedModel, "openai/gpt-5.4");
+    assert.equal(provenance.requestedModel, "openai-codex/gpt-6.2-sol");
+    assert.equal(provenance.selectedModel, "openai-codex/gpt-6.2-sol");
     const observed = models.filter(model => model !== undefined).at(-1);
     assert.equal(provenance.observedModel, observed);
-    assert.equal(provenance.model, observed ?? "openai/gpt-5.4");
+    assert.equal(provenance.model, observed ?? "openai-codex/gpt-6.2-sol");
     assert.equal(provenance.warnings.some(warning => /different from the selected model/.test(warning)), models.includes("other-model"));
   }
 });

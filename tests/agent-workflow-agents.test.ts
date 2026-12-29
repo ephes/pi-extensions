@@ -16,15 +16,15 @@ test("discoverBundledAgents finds bundled implementer and reviewer definitions",
 
   const implementer = discovery.agents.find((agent) => agent.name === "implementer");
   assert.ok(implementer, "implementer agent should exist");
-  assert.equal(implementer?.model, "openai/gpt-5.4");
+  assert.equal(implementer?.model, "openai-codex/gpt-6.2-sol");
   assert.deepEqual(implementer?.tools, ["read", "bash", "edit", "write"]);
   assert.match(implementer?.systemPrompt ?? "", /Run `just check` before finishing/);
 
   const reviewer = discovery.agents.find((agent) => agent.name === "reviewer");
   assert.ok(reviewer, "reviewer agent should exist");
   assert.equal(reviewer?.model, "openai-codex/gpt-6.2-sol");
-  assert.deepEqual(reviewer?.tools, ["read", "grep", "find", "ls", "bash"]);
-  assert.match(reviewer?.systemPrompt ?? "", /read-only/);
+  assert.deepEqual(reviewer?.tools, ["read", "grep", "find", "ls"]);
+  assert.match(reviewer?.systemPrompt ?? "", /cannot run commands or change files/);
 });
 
 for (const code of ["ENOENT", "EACCES", "ENOTDIR"]) {

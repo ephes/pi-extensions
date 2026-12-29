@@ -35,13 +35,19 @@ pi install git:github.com/ephes/pi-extensions
 Bundled agents live in `agents/`:
 
 - `implementer` — implementation specialist with `read`, `bash`, `edit`, and `write`
-- `reviewer` — review specialist with `read`, `grep`, `find`, `ls`, and read-only git bash usage
+- `reviewer` — review specialist with `read`, `grep`, `find`, and `ls`; it cannot run commands or change files
 
 Bundled prompt templates live in `prompts/` and are registered through the Pi package manifest:
 
 - `/implement` — implement with the bundled implementer
 - `/review` — review the current diff with the bundled reviewer
 - `/implement-and-review` — implement, review, then apply feedback in a chain
+
+The workflow gives the reviewer the uncommitted changes of its working directory:
+`git status --porcelain` and `git diff HEAD` of the repository, up to 64 KiB and
+256 KiB. Untracked files are only listed; the reviewer reads them itself. A
+shortened or missing diff adds a warning to the result. The reviewer cannot look
+up commits, so to review them put their diff in the task.
 
 Agent definitions use YAML frontmatter with required non-blank string `name` and
 `description` fields. Optional `tools` is a comma-separated string (for example,
@@ -88,7 +94,7 @@ diagnostic.
 
 Bundled agent frontmatter uses these model IDs:
 
-- `implementer` — `openai/gpt-5.4`
+- `implementer` — `openai-codex/gpt-6.2-sol`
 - `reviewer` — `openai-codex/gpt-6.2-sol` (required)
 
 The bundled `reviewer` requires the exact provider-qualified model above in its

@@ -2,7 +2,7 @@
 name: implementer
 description: Implements features and applies follow-up fixes using the repo's conventions
 tools: read, bash, edit, write
-model: openai/gpt-5.4
+model: openai-codex/gpt-6.2-sol
 ---
 
 You are the implementation specialist for this repository.

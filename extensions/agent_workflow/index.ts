@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import { clipText, hasUnpairedSurrogate } from "../../shared/text.js";
 import { type AgentConfig, discoverBundledAgents, formatAgentList } from "./agents.js";
 import { REVIEWER_MODEL, resolveAgentModel, resolveReviewerModel, type ModelRef } from "./model_resolution.js";
+import { collectReviewChanges } from "./review_changes.js";
 
 const PROGRESS_FAILURE = new Error("Agent workflow progress delivery failed; retry the task.");
 
@@ -486,14 +487,16 @@ function isDirectory(dir: string): boolean {
   }
 }
 
-function writeAgentInputFiles(agentName: string, prompt: string, task: string): { dir: string; systemPromptPath: string; taskPath: string } {
+function writeAgentInputFiles(agentName: string, prompt: string, task: string, changes?: string): { dir: string; systemPromptPath: string; taskPath: string; changesPath?: string } {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-agent-workflow-"));
   const safeName = agentName.replace(/[^\w.-]+/g, "_");
   const systemPromptPath = path.join(tempDir, `prompt-${safeName}.md`);
   const taskPath = path.join(tempDir, "task.md");
+  const changesPath = changes === undefined ? undefined : path.join(tempDir, "changes.md");
   try {
     fs.writeFileSync(systemPromptPath, prompt, { encoding: "utf-8", mode: 0o600 });
     fs.writeFileSync(taskPath, `Task: ${task}`, { encoding: "utf-8", mode: 0o600 });
+    if (changesPath) fs.writeFileSync(changesPath, changes!, { encoding: "utf-8", mode: 0o600 });
   } catch (error) {
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -504,7 +507,7 @@ function writeAgentInputFiles(agentName: string, prompt: string, task: string): 
     }
     throw new Error("Unable to create agent input files.", { cause: error });
   }
-  return { dir: tempDir, systemPromptPath, taskPath };
+  return { dir: tempDir, systemPromptPath, taskPath, changesPath };
 }
 
 function truncatePreviousOutput(previousOutput: string, limit: number): string {
@@ -617,7 +620,10 @@ async function runSingleAgent(
       currentResult.errorMessage = `Working directory is not an accessible directory: ${clipText(workingDir, 512)}${workingDir.includes(`${path.sep}~`) ? ' ("~" is not expanded; use an absolute path)' : ""}`;
       return currentResult;
     }
-    const temp = writeAgentInputFiles(agent.name, agent.systemPrompt, task);
+    // The reviewer has no shell, so the workflow reads the changes for it.
+    const changes = agent.name === "reviewer" ? collectReviewChanges(workingDir) : undefined;
+    if (changes?.warning) currentResult.warnings.push(changes.warning);
+    const temp = writeAgentInputFiles(agent.name, agent.systemPrompt, task, changes?.text);
     tempInputDir = temp.dir;
     tempSystemPromptPath = temp.systemPromptPath;
     if (agent.systemPrompt.trim()) args.push("--append-system-prompt", tempSystemPromptPath);
@@ -627,6 +633,7 @@ async function runSingleAgent(
       if (abortAsResult) return abortedResult(agentName, task, step);
       throw new Error("Agent workflow was aborted.");
     }
+    if (temp.changesPath) args.push(`@${temp.changesPath}`);
     args.push(`@${temp.taskPath}`);
 
     const exitCode = await new Promise<number>((resolve) => {
@@ -999,7 +1006,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
     promptSnippet: "Run bundled specialist agent workflows with isolated context.",
     promptGuidelines: [
       "Use the bundled implementer for implementation tasks that benefit from an isolated context window.",
-      "Use the bundled reviewer for review tasks and keep it read-only.",
+      "Use the bundled reviewer for review tasks. It cannot run commands and receives the uncommitted changes of its working directory; to review commits, include their diff in the task.",
       "Use chain mode when a later agent should consume the previous agent's output via {previous}.",
     ],
     parameters: AgentWorkflowParams,

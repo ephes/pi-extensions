@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove `bash` from the bundled reviewer, so it can no longer run commands or change files; until now only its prompt asked for that. The workflow attaches the uncommitted changes (`git status` and `git diff HEAD`) to the review and warns when they are shortened or unavailable. To review commits, include their diff in the task.
+- Prefer `openai-codex/gpt-6.2-sol` for the bundled implementer instead of the outdated `openai/gpt-5.4`. Without that model it still falls back to the session model.
+
 - Name the reason of a failed agent in every `agent_workflow` view. The collapsed views and the expanded chain and parallel views showed “(no output)” at most, and an unknown agent had no reason in any view.
 - Count chain steps against the requested chain. A chain of three that stopped at step 2 was shown as “1/2 steps”, and a running chain of twelve as “7/8 steps” because progress keeps only the latest eight. The view now says how many earlier steps it leaves out, and shows no total usage without them.
 - Count at most four parallel tasks as running and the others as waiting. A batch of eight was shown as “8 running”.

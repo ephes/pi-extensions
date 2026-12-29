@@ -127,6 +127,9 @@ function fakeAgents(t: import("node:test").TestContext, inspect: (args: string[]
     });
     return child;
   });
+  // The reviewer's changes come from Git; report a clean invented repository.
+  t.mock.method(childProcess, "spawnSync", (_command: string, args: string[]) =>
+    ({ status: 0, stdout: Buffer.from(args.includes("rev-parse") ? "/synthetic\n" : "") }));
   syncBuiltinESMExports();
   return () => spawns;
 }
@@ -147,7 +150,7 @@ test("installed tool policies reject empty and unknown lists without default-cap
   }
   assert.equal(spawns(), 0);
   for (const [agent, tools] of [
-    ["reviewer", "read,grep,find,ls,bash"], ["implementer", "read,bash,edit,write"],
+    ["reviewer", "read,grep,find,ls"], ["implementer", "read,bash,edit,write"],
   ]) {
     const result = await workflow.definition.execute("valid", { agent, task: "test" }, undefined, undefined, fakeContext(cwd));
     assert.equal(result.isError, undefined);
