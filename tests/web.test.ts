@@ -74,6 +74,7 @@ test("special IPv6 policy covers site-local and translation ranges", () => {
 
 test("validateUrl rejects unsupported schemes and local targets", () => {
   assert.throws(() => validateUrl(new URL("ftp://example.com/file.txt")), /Unsupported URL scheme/);
+  assert.throws(() => validateUrl(new URL("example.com:8080/docs")), /Use an absolute http:\/\/ or https:\/\/ address/);
   assert.throws(() => validateUrl(new URL("http://localhost/test")), /Blocked local hostname/);
   assert.throws(() => validateUrl(new URL("http://127.0.0.1/test")), /Blocked local hostname|Blocked private or local IP address/);
   assert.throws(() => validateUrl(new URL("http://192.168.1.15/test")), /Blocked private or local IP address/);
@@ -598,6 +599,11 @@ test("HTTPS retains the original TLS server name with a pinned resolver", async 
   });
   await assert.rejects(fetchReadablePage("https://public.example/"), (error: unknown) => error instanceof Error && /Failed to fetch https:\/\/public.example/.test(error.message) && error.cause === undefined);
   assert.equal(connected, true);
+});
+
+test("an oversized page title is clipped at a Unicode boundary instead of bypassing the output limit", () => {
+  assert.equal(extractTitle(`<title>${"ü".repeat(512)}</title>`), "ü".repeat(512));
+  assert.equal(extractTitle(`<title>${"ü".repeat(510)}🎉${"x".repeat(100000)}</title>`), `${"ü".repeat(510)}…`);
 });
 
 test("HTML entities decode once in title and body extraction", () => {
@@ -1195,7 +1201,7 @@ test("web tool keeps signed transport and final state while displaying a safe UR
 test("invalid input URLs produce controlled diagnostics without raw input", async () => {
   await assert.rejects(fetchReadablePage("http://user:password@[invalid?secret#fragment"), (error: unknown) => {
     assert.ok(error instanceof Error);
-    assert.equal(error.message, "Invalid web URL.");
+    assert.equal(error.message, "Invalid web URL; use an absolute http:// or https:// address.");
     assert.doesNotMatch(JSON.stringify(error), /password|secret|fragment/);
     return true;
   });

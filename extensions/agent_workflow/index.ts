@@ -355,7 +355,7 @@ function progressSnapshot(partial: ToolResult): ToolResult {
       agent: clip(result.agent)!, task: clip(result.task)!, exitCode: result.exitCode,
       messages: preview ? [{ role: "assistant", content: [{ type: "text", text: preview }] } as Message] : [],
       stderr: clip(result.stderr)!, warnings: [
-        ...result.warnings.slice(0, 3).map(warning => warning.slice(0, 256)),
+        ...getNotices(result).warnings.slice(0, 3).map(warning => warning.slice(0, 256)),
         "Intermediate progress preview; complete details follow at completion.",
       ],
       usage: { ...result.usage }, model: clip(result.model), requestedModel: clip(result.requestedModel),
@@ -406,6 +406,31 @@ function combineTextWithWarnings(text: string, warnings: string[]): string {
 
 function isSuccessful(result: SingleResult): boolean {
   return result.exitCode === 0 && result.stopReason === "stop" && !result.errorMessage;
+}
+
+/** Why a finished agent failed, for the terminal; undefined while it runs or after success. */
+function getFailureReason(result: SingleResult): string | undefined {
+  if (result.exitCode === -1 || isSuccessful(result)) return undefined;
+  return result.errorMessage || result.stderr.trim() ||
+    (result.exitCode ? `Agent exited with code ${result.exitCode}.` : "Agent did not complete its answer.");
+}
+
+/** Failure reason and warnings, naming a warning that is also the reason only once. */
+function getNotices(result: SingleResult): { reason?: string; warnings: string[] } {
+  const reason = getFailureReason(result);
+  return { reason, warnings: result.warnings.filter((warning) => warning !== reason) };
+}
+
+/** Workers claim tasks in order, so the first unfinished ones are running and the others wait. */
+function countUnfinished(results: SingleResult[]): { running: number; waiting: number } {
+  const unfinished = results.filter((result) => result.exitCode === -1).length;
+  const running = Math.min(MAX_CONCURRENCY, unfinished);
+  return { running, waiting: unfinished - running };
+}
+
+function formatParallelProgress(results: SingleResult[]): string {
+  const { running, waiting } = countUnfinished(results);
+  return `${results.length - running - waiting}/${results.length} done, ${running} running${waiting ? `, ${waiting} waiting` : ""}`;
 }
 
 function getErrorText(result: SingleResult): string {
@@ -896,7 +921,7 @@ async function runSingleAgent(
           const configured = agent.model && modelSelection.warning ? ` The configured model ${agent.model} is unavailable, too.` : "";
           const reason = `Agents do not load Pi extensions, so they cannot use ${modelSelection.resolvedModel} if an extension registers it.${configured} Switch the session or the agent definition to a model from a built-in provider or models.json.`;
           currentResult.errorMessage ??= reason;
-          // The fallback notice would contradict the failure. Every display shows warnings, but not every one errors.
+          // The fallback notice would contradict the failure. An earlier error keeps its place, so the reason is a warning, too.
           currentResult.warnings = [reason, ...currentResult.warnings.filter((warning) => warning !== modelSelection.warning)];
         }
         closedCode = protocolError || signal?.reason === PROGRESS_FAILURE || closeSignal ? 1 : (code ?? 1);
@@ -1032,6 +1057,8 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         { type: "text", text: combineTextWithWarnings(text, discovery.diagnostics) },
       ];
 
+      const invalidParameters = `Invalid parameters. Use exactly one mode: "agent" with "task", "tasks", or "chain". Available bundled agents: ${formatAgentList(agents)}`;
+
       const runWorkflow = async (): Promise<ToolResult> => {
         if (tooManyTasks) {
           return { isError: true, content: toolContent("Agent workflow exceeds the limit of 8 parallel tasks."),
@@ -1041,7 +1068,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         if (modeCount !== 1) {
           return {
             isError: true,
-            content: toolContent(`Invalid parameters. Available bundled agents: ${formatAgentList(agents)}`),
+            content: toolContent(invalidParameters),
             details: makeDetails("single")([]),
           };
         }
@@ -1157,10 +1184,8 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
 
           const emitParallelUpdate = (flush = false) => {
             if (!workflowUpdate) return;
-            const running = allResults.filter((result) => result.exitCode === -1).length;
-            const done = allResults.filter((result) => result.exitCode !== -1).length;
             workflowUpdate({
-              content: [{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` }],
+              content: [{ type: "text", text: `Parallel: ${formatParallelProgress(allResults)}...` }],
               details: makeDetails("parallel")([...allResults]),
             }, flush);
           };
@@ -1201,7 +1226,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
           const summaries = results.map((result) => {
             const isError = !isSuccessful(result);
             const resultText = isError ? result.errorMessage || getErrorText(result) : getSuccessText(result);
-            const preview = resultText.length > 100 ? `${resultText.slice(0, 100)}...` : resultText;
+            const preview = resultText.length > 100 ? `${clipText(resultText, 100)}...` : resultText;
             return `[${result.agent}] ${isError ? "failed" : "completed"}: ${preview || "(no output)"}`;
           });
 
@@ -1241,7 +1266,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         }
 
         return {
-          content: toolContent(`Invalid parameters. Available bundled agents: ${formatAgentList(agents)}`),
+          content: toolContent(invalidParameters),
           details: makeDetails("single")([]),
         };
       };
@@ -1299,7 +1324,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
       );
     },
 
-    renderResult(result, { expanded }, theme) {
+    renderResult(result, { expanded }, theme, context) {
       const details = result.details as AgentWorkflowDetails | undefined;
       if (!details || details.results.length === 0) {
         const first = result.content.find((item) => item.type === "text");
@@ -1312,6 +1337,14 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(details.diagnostics))), 0, 0));
         container.addChild(component);
         return container;
+      };
+
+      const failureText = (reason: string) => {
+        const lines = reason.split("\n");
+        // An uncaught exception on stderr starts with source lines before its message.
+        const start = Math.max(0, lines.findIndex((line) => /error:/i.test(line)));
+        const preview = clipText(lines.slice(start, start + 3).join("\n"), 320);
+        return theme.fg("error", displayText(`Error: ${expanded || preview === reason ? reason : `${preview}...`}`));
       };
 
       const markdownTheme = getMarkdownTheme();
@@ -1350,14 +1383,14 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         const icon = running ? theme.fg("warning", "⏳") : isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
         const displayItems = getDisplayItems(single.messages);
         const finalOutput = getResultOutput(single);
+        const { reason, warnings } = getNotices(single);
 
         if (expanded) {
           const container = new Container();
           let header = `${icon} ${theme.fg("toolTitle", theme.bold(displayText(single.agent)))}`;
           if (isError && single.stopReason) header += ` ${theme.fg("error", displayText(`[${single.stopReason}]`))}`;
           container.addChild(new Text(header, 0, 0));
-          if (isError && single.errorMessage) container.addChild(new Text(theme.fg("error", displayText(`Error: ${single.errorMessage}`)), 0, 0));
-          const warnings = single.warnings.filter((warning) => !isError || warning !== single.errorMessage);
+          if (reason) container.addChild(new Text(failureText(reason), 0, 0));
           if (warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(warnings))), 0, 0));
           container.addChild(new Spacer(1));
           container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
@@ -1382,15 +1415,16 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         }
 
         let text = `${icon} ${theme.fg("toolTitle", theme.bold(displayText(single.agent)))}`;
-        if (single.warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(single.warnings)))}`;
+        if (reason) text += `\n${failureText(reason)}`;
+        if (warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(warnings)))}`;
         if (displayItems.length === 0) {
-          text += `\n${theme.fg("muted", displayText(finalOutput || "(no output)"))}`;
+          text += `\n${theme.fg("muted", displayText(finalOutput || (running ? "(running...)" : "(no output)")))}`;
         } else {
           text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
-          if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
         }
         const usage = formatUsageStats(single.usage, single.model);
         if (usage) text += `\n${theme.fg("dim", displayText(usage))}`;
+        text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
         return withDiagnostics(new Text(text, 0, 0));
       }
 
@@ -1398,7 +1432,12 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         const successCount = details.results.filter(isSuccessful).length;
         const running = details.results.some((entry) => entry.exitCode === -1);
         const icon = running ? theme.fg("warning", "⏳") : successCount === details.results.length ? theme.fg("success", "✓") : theme.fg("error", "✗");
-        let text = `${icon} ${theme.fg("toolTitle", theme.bold("chain "))}${theme.fg("accent", `${successCount}/${details.results.length} steps`)}`;
+        // Progress keeps only the latest steps, and a failed chain never reaches the later ones.
+        const earlierSteps = (details.results[0].step ?? 1) - 1;
+        const requestedSteps = (context?.args as { chain?: unknown[] } | undefined)?.chain?.length ?? 0;
+        const stepCount = Math.max(requestedSteps, earlierSteps + details.results.length);
+        let text = `${icon} ${theme.fg("toolTitle", theme.bold("chain "))}${theme.fg("accent", `${earlierSteps + successCount}/${stepCount} steps`)}`;
+        if (earlierSteps) text += `\n${theme.fg("muted", `... ${earlierSteps} earlier steps`)}`;
 
         if (expanded) {
           const container = new Container();
@@ -1410,7 +1449,9 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
             container.addChild(new Spacer(1));
             container.addChild(new Text(`${theme.fg("muted", `─── Step ${entry.step}: `)}${theme.fg("accent", displayText(entry.agent))} ${itemIcon}`, 0, 0));
             container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", displayText(entry.task)), 0, 0));
-            if (entry.warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(entry.warnings))), 0, 0));
+            const { reason, warnings } = getNotices(entry);
+            if (reason) container.addChild(new Text(failureText(reason), 0, 0));
+            if (warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(warnings))), 0, 0));
             for (const item of displayItems) {
               if (item.type === "toolCall") container.addChild(new Text(theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)), 0, 0));
             }
@@ -1421,7 +1462,7 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
             const usage = formatUsageStats(entry.usage, entry.model);
             if (usage) container.addChild(new Text(theme.fg("dim", displayText(usage)), 0, 0));
           }
-          const totalUsage = formatUsageStats(aggregateUsage(details.results));
+          const totalUsage = earlierSteps ? "" : formatUsageStats(aggregateUsage(details.results));
           if (totalUsage) {
             container.addChild(new Spacer(1));
             container.addChild(new Text(theme.fg("dim", `Total: ${totalUsage}`), 0, 0));
@@ -1432,22 +1473,24 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         for (const entry of details.results) {
           const itemIcon = entry.exitCode === -1 ? theme.fg("warning", "⏳") : isSuccessful(entry) ? theme.fg("success", "✓") : theme.fg("error", "✗");
           text += `\n\n${theme.fg("muted", `─── Step ${entry.step}: `)}${theme.fg("accent", displayText(entry.agent))} ${itemIcon}`;
-          if (entry.warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(entry.warnings)))}`;
+          const { reason, warnings } = getNotices(entry);
+          if (reason) text += `\n${failureText(reason)}`;
+          if (warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(warnings)))}`;
           const displayItems = getDisplayItems(entry.messages);
-          text += `\n${displayItems.length === 0 ? theme.fg("muted", "(no output)") : renderDisplayItems(displayItems, 5)}`;
+          text += `\n${displayItems.length === 0 ? theme.fg("muted", entry.exitCode === -1 ? "(running...)" : "(no output)") : renderDisplayItems(displayItems, 5)}`;
         }
-        const totalUsage = formatUsageStats(aggregateUsage(details.results));
+        const totalUsage = earlierSteps ? "" : formatUsageStats(aggregateUsage(details.results));
         if (totalUsage) text += `\n\n${theme.fg("dim", `Total: ${totalUsage}`)}`;
         text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
         return withDiagnostics(new Text(text, 0, 0));
       }
 
-      const running = details.results.filter((entry) => entry.exitCode === -1).length;
+      const { running } = countUnfinished(details.results);
       const successCount = details.results.filter(isSuccessful).length;
       const failureCount = details.results.filter((entry) => entry.exitCode !== -1 && !isSuccessful(entry)).length;
       const isRunning = running > 0;
       const icon = isRunning ? theme.fg("warning", "⏳") : failureCount > 0 ? theme.fg("warning", "◐") : theme.fg("success", "✓");
-      const status = isRunning ? `${successCount + failureCount}/${details.results.length} done, ${running} running` : `${successCount}/${details.results.length} tasks`;
+      const status = isRunning ? formatParallelProgress(details.results) : `${successCount}/${details.results.length} tasks`;
 
       if (expanded && !isRunning) {
         const container = new Container();
@@ -1459,7 +1502,9 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
           container.addChild(new Spacer(1));
           container.addChild(new Text(`${theme.fg("muted", "─── ")}${theme.fg("accent", displayText(entry.agent))} ${itemIcon}`, 0, 0));
           container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", displayText(entry.task)), 0, 0));
-          if (entry.warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(entry.warnings))), 0, 0));
+          const { reason, warnings } = getNotices(entry);
+          if (reason) container.addChild(new Text(failureText(reason), 0, 0));
+          if (warnings.length > 0) container.addChild(new Text(theme.fg("warning", displayText(formatWarningsBlock(warnings))), 0, 0));
           for (const item of displayItems) {
             if (item.type === "toolCall") container.addChild(new Text(theme.fg("muted", "→ ") + formatToolCall(item.name, item.args, theme.fg.bind(theme)), 0, 0));
           }
@@ -1478,13 +1523,17 @@ export default function agentWorkflowExtension(pi: ExtensionAPI) {
         return withDiagnostics(container);
       }
 
+      let unfinished = 0;
       let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
       for (const entry of details.results) {
         const itemIcon = entry.exitCode === -1 ? theme.fg("warning", "⏳") : isSuccessful(entry) ? theme.fg("success", "✓") : theme.fg("error", "✗");
         const displayItems = getDisplayItems(entry.messages);
         text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", displayText(entry.agent))} ${itemIcon}`;
-        if (entry.warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(entry.warnings)))}`;
-        text += `\n${displayItems.length === 0 ? theme.fg("muted", entry.exitCode === -1 ? "(running...)" : "(no output)") : renderDisplayItems(displayItems, 5)}`;
+        const { reason, warnings } = getNotices(entry);
+        if (reason) text += `\n${failureText(reason)}`;
+        if (warnings.length > 0) text += `\n${theme.fg("warning", displayText(formatWarningsBlock(warnings)))}`;
+        const waiting = entry.exitCode === -1 && ++unfinished > running;
+        text += `\n${displayItems.length === 0 ? theme.fg("muted", waiting ? "(waiting...)" : entry.exitCode === -1 ? "(running...)" : "(no output)") : renderDisplayItems(displayItems, 5)}`;
       }
       if (!isRunning) {
         const totalUsage = formatUsageStats(aggregateUsage(details.results));

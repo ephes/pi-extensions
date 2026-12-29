@@ -69,7 +69,7 @@ function setup(t: TestContext) {
   const executeChain = (chain: Array<{ agent: string; task: string }>, update?: (result: StubResult) => void) => tool.execute("test", { chain }, undefined, update, {
     cwd: process.cwd(), modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5.4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }] },
   });
-  const executeParams = (params: unknown, context: Record<string, unknown> = {}) => tool.execute("test", params, undefined, undefined, {
+  const executeParams = (params: unknown, context: Record<string, unknown> = {}, update?: (result: StubResult) => void) => tool.execute("test", params, undefined, update, {
     cwd: process.cwd(), modelRegistry: { getAvailable: () => [{ provider: "openai", id: "gpt-5.4" }, { provider: "openai-codex", id: "gpt-6.2-sol" }] }, ...context,
   });
   return { children, execute, executeChain, executeParams, render, tasks, spawnOptions, spawnArgs };
@@ -1273,7 +1273,7 @@ for (const mode of ["single", "chain", "parallel"]) {
     for (const output of outputs) {
       assert.match(output, /^⏳/);
       assert.doesNotMatch(output, /✗|\[toolUse\]/);
-      if (mode === "parallel") assert.match(output, /0\/8 done, 8 running/);
+      if (mode === "parallel") assert.match(output, /0\/8 done, 4 running, 4 waiting/);
     }
     for (let index = 0; index < (mode === "parallel" ? 8 : mode === "chain" ? 2 : 1); index++) {
       children[index].stdout.emit("data", messageLine("completed"));
@@ -1285,6 +1285,30 @@ for (const mode of ["single", "chain", "parallel"]) {
     assert.match(render(result, true), /^✓/);
   });
 }
+
+test("live progress names a long failure reason once", async (t) => {
+  const { children, executeParams, render } = setup(t);
+  const model = { provider: "registered-by-an-extension", id: "long-model-name-".repeat(4) };
+  const views: string[] = [];
+  const run = executeParams({ tasks: [{ agent: "implementer", task: "a" }, { agent: "implementer", task: "b" }] },
+    { model, modelRegistry: { getAvailable: () => [model] } }, (partial) => { views.push(render(partial, false)); });
+  children[0].stderr.emit("data", `Model "${model.provider}/${model.id}" not found`);
+  children[0].emit("close", 1, null);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.match(views.at(-1)!, /1\/2 done, 1 running/);
+  assert.equal([...views.at(-1)!.matchAll(/Agents do not load Pi extensions/g)].length, 1);
+  children[1].stdout.emit("data", messageLine("done"));
+  children[1].emit("close", 0, null);
+  await run;
+});
+
+test("parallel summary never hands half an emoji to the calling model", async (t) => {
+  const { children, executeParams } = setup(t);
+  const run = executeParams({ tasks: [{ agent: "implementer", task: "task" }] });
+  children[0].stdout.emit("data", messageLine("x".repeat(99) + "🎉 rest"));
+  children[0].emit("close", 0, null);
+  assert.equal((await run).content[0].text, `Parallel: 1/1 succeeded\n\n[implementer] completed: ${"x".repeat(99)}...`);
+});
 
 test("parallel unsupported-platform failures retain an actionable diagnostic", async (t) => {
   const { children, execute } = setup(t);

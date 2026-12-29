@@ -19,6 +19,7 @@ export interface ReadablePage {
 
 const MAX_FETCH_BYTES = 1024 * 1024 * 2;
 const CHARSET_SCAN_BYTES = 1024;
+const MAX_TITLE_CHARS = 512;
 const MAX_REDIRECTS = 5;
 const FETCH_DEADLINE_MS = 30_000;
 const DISPATCHER_CLEANUP_MS = 100;
@@ -79,7 +80,7 @@ async function fetchPage(rawUrl: string, maxChars: number, signal: AbortSignal):
   signal.throwIfAborted();
   let currentUrl: URL;
   try { currentUrl = new URL(rawUrl.trim()); }
-  catch { throw new Error("Invalid web URL."); }
+  catch { throw new Error("Invalid web URL; use an absolute http:// or https:// address."); }
   let redirectCount = 0;
 
   while (true) {
@@ -181,7 +182,7 @@ async function destroyDispatcher(dispatcher: Agent, signal: AbortSignal): Promis
 
 export function validateUrl(url: URL): void {
   if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error(`Unsupported URL scheme: ${url.protocol}`);
+    throw new Error(`Unsupported URL scheme: ${url.protocol} Use an absolute http:// or https:// address.`);
   }
 
   if (!url.hostname) {
@@ -515,7 +516,8 @@ function findTitleElement(document: DefaultTreeAdapterTypes.Document) {
 function readTitle(element: DefaultTreeAdapterTypes.Element | undefined): string | undefined {
   // An HTML title contains only parsed text. Entity references are already decoded.
   const text = element?.childNodes.filter(defaultTreeAdapter.isTextNode).map(node => node.value).join("");
-  return text ? cleanLine(text) || undefined : undefined;
+  const title = text ? cleanLine(text) : "";
+  return title.length > MAX_TITLE_CHARS ? clipText(title, MAX_TITLE_CHARS - 1) + "…" : title || undefined;
 }
 
 export function extractTitle(html: string): string | undefined {

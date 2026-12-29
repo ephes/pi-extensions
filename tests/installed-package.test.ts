@@ -79,7 +79,7 @@ test("installed workflow reports mixed and missing modes as errors without stagi
     {},
   ]) {
     const result = await workflow.definition.execute("invalid-mode", params, undefined, undefined, fakeContext(cwd));
-    assert.match(JSON.stringify(result.content), /Invalid parameters\. Available bundled agents:/);
+    assert.match(JSON.stringify(result.content), /Invalid parameters\. Use exactly one mode: .*Available bundled agents:/);
     assert.deepEqual((result.details as { results: unknown[] }).results, []);
     errorFlags.push(result.isError);
   }

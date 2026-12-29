@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Name the reason of a failed agent in every `agent_workflow` view. The collapsed views and the expanded chain and parallel views showed “(no output)” at most, and an unknown agent had no reason in any view.
+- Count chain steps against the requested chain. A chain of three that stopped at step 2 was shown as “1/2 steps”, and a running chain of twelve as “7/8 steps” because progress keeps only the latest eight. The view now says how many earlier steps it leaves out, and shows no total usage without them.
+- Count at most four parallel tasks as running and the others as waiting. A batch of eight was shown as “8 running”.
+- Show “(running...)” instead of “(no output)” for a single agent or chain step that is still working.
+- Always show the “(Ctrl+O to expand)” hint for a single agent. Answers longer than three lines were cut without a hint.
+- Drop an emoji that a shortened preview would cut in half instead of showing “�”, and keep it out of the parallel summary for the calling model.
+- Say how to fix an `agent_workflow` call with missing or mixed modes and a `web_content` address without `http://` or `https://`.
+- Cap the `web_content` page title at 512 characters. It was exempt from the output limit.
+
 - Name the way out when Pi does not know the reviewer model yet. Pi bundles `gpt-6.2-sol` since 1.6.0, but the refusal on the supported Pi 1.5.x only suggested `/login`.
 - Run the checks against Pi 1.12.0 and refresh the locked dependencies within their ranges, which clears all known advisories in the development tree. Pi 1.5.0 remains the minimum.
 
